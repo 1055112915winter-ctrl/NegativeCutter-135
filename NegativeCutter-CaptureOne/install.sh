@@ -1,0 +1,101 @@
+#!/bin/sh
+set -eu
+
+PLUGIN_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+REPOSITORY_ROOT=$(CDPATH= cd -- "$PLUGIN_ROOT/.." && pwd)
+CAPTURE_ONE_APP="/Applications/Capture One 23.app"
+ENGINE_SOURCE="$REPOSITORY_ROOT/NegativeCutter-135.lrplugin/NegativeCutter"
+ENGINE_EXECUTABLE="$ENGINE_SOURCE/NegativeCutter"
+TARGET_PARENT="$HOME/Library/Application Support"
+TARGET_ROOT="$TARGET_PARENT/NegativeCutter Capture One"
+SCRIPTS_ROOT="$HOME/Library/Scripts/Capture One Scripts"
+SCRIPT_NAME="NegativeCutter - 检测与批量处理.scpt"
+SCRIPT_TARGET="$SCRIPTS_ROOT/$SCRIPT_NAME"
+TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+TEMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/negativecutter-captureone-install.XXXXXX")
+STAGED_ROOT="$TEMP_ROOT/NegativeCutter Capture One"
+STAGED_SCRIPT="$TEMP_ROOT/$SCRIPT_NAME"
+TARGET_BACKUP=""
+SCRIPT_BACKUP=""
+TARGET_INSTALLED=0
+SCRIPT_INSTALLED=0
+INSTALL_COMMITTED=0
+
+cleanup() {
+  exit_code=$?
+  trap - EXIT HUP INT TERM
+  if [ "$INSTALL_COMMITTED" -ne 1 ] && [ "$exit_code" -ne 0 ]; then
+    if [ "$SCRIPT_INSTALLED" -eq 1 ] && [ -e "$SCRIPT_TARGET" ]; then
+      mv "$SCRIPT_TARGET" "$SCRIPT_TARGET.failed-$TIMESTAMP"
+    fi
+    if [ -n "$SCRIPT_BACKUP" ] && [ -e "$SCRIPT_BACKUP" ]; then
+      mv "$SCRIPT_BACKUP" "$SCRIPT_TARGET"
+    fi
+    if [ "$TARGET_INSTALLED" -eq 1 ] && [ -e "$TARGET_ROOT" ]; then
+      mv "$TARGET_ROOT" "$TARGET_ROOT.failed-$TIMESTAMP"
+    fi
+    if [ -n "$TARGET_BACKUP" ] && [ -e "$TARGET_BACKUP" ]; then
+      mv "$TARGET_BACKUP" "$TARGET_ROOT"
+    fi
+    echo "Installation failed; previous adapter and menu script were restored." >&2
+  fi
+  if [ -n "${TEMP_ROOT:-}" ] && [ -d "$TEMP_ROOT" ]; then
+    rm -rf -- "$TEMP_ROOT"
+  fi
+  exit "$exit_code"
+}
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+
+if [ ! -d "$CAPTURE_ONE_APP" ]; then
+  echo "Capture One 23 not found at: $CAPTURE_ONE_APP" >&2
+  exit 1
+fi
+if [ ! -x "$ENGINE_EXECUTABLE" ]; then
+  echo "Built NegativeCutter engine not found at: $ENGINE_EXECUTABLE" >&2
+  echo "Build/verify the shared engine before installing this adapter." >&2
+  exit 1
+fi
+if [ ! -x /usr/bin/python3 ]; then
+  echo "Developer preview requires /usr/bin/python3 for the host bridge." >&2
+  exit 1
+fi
+
+mkdir -p "$STAGED_ROOT/bin" "$STAGED_ROOT/negativecutter_captureone"
+cp "$PLUGIN_ROOT/bin/negativecutter-captureone" "$STAGED_ROOT/bin/negativecutter-captureone"
+cp "$PLUGIN_ROOT/negativecutter_captureone/"*.py "$STAGED_ROOT/negativecutter_captureone/"
+/usr/bin/ditto "$ENGINE_SOURCE" "$STAGED_ROOT/engine"
+chmod 755 "$STAGED_ROOT/bin/negativecutter-captureone" "$STAGED_ROOT/engine/NegativeCutter"
+
+/usr/bin/codesign --verify --deep --strict "$STAGED_ROOT/engine/NegativeCutter"
+"$STAGED_ROOT/engine/NegativeCutter" --self-test >/dev/null
+"$STAGED_ROOT/bin/negativecutter-captureone" self-test \
+  --engine "$STAGED_ROOT/engine/NegativeCutter" >/dev/null
+
+osacompile -o "$STAGED_SCRIPT" \
+  "$PLUGIN_ROOT/scripts/NegativeCutter - 检测与批量处理.applescript"
+
+mkdir -p "$TARGET_PARENT" "$SCRIPTS_ROOT"
+
+if [ -e "$TARGET_ROOT" ]; then
+  TARGET_BACKUP="$TARGET_ROOT.backup-$TIMESTAMP"
+  mv "$TARGET_ROOT" "$TARGET_BACKUP"
+  echo "Previous adapter preserved at: $TARGET_BACKUP"
+fi
+if [ -e "$SCRIPT_TARGET" ]; then
+  SCRIPT_BACKUP="$SCRIPT_TARGET.backup-$TIMESTAMP"
+  mv "$SCRIPT_TARGET" "$SCRIPT_BACKUP"
+  echo "Previous menu script preserved at: $SCRIPT_BACKUP"
+fi
+
+mv "$STAGED_ROOT" "$TARGET_ROOT"
+TARGET_INSTALLED=1
+mv "$STAGED_SCRIPT" "$SCRIPT_TARGET"
+SCRIPT_INSTALLED=1
+
+"$TARGET_ROOT/bin/negativecutter-captureone" self-test >/dev/null
+INSTALL_COMMITTED=1
+
+echo "Installed Capture One adapter: $TARGET_ROOT"
+echo "Installed menu script: $SCRIPT_TARGET"
+echo "In Capture One, use Scripts > Update Scripts, then run NegativeCutter - 检测与批量处理."

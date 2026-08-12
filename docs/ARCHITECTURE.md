@@ -1,11 +1,11 @@
 # Architecture
 
-FilmCrop has one detection product with two adapters:
+FilmCrop has one detection product with three adapters:
 
 ```text
 Standalone APP ─┐
-                ├─> src/negativecutter_core ─> frames + diagnostics
-Lightroom Lua ──┘
+Lightroom Lua ──┼─> src/negativecutter_core ─> frames + diagnostics
+Capture One AS ─┘
 ```
 
 ## Ownership
@@ -20,6 +20,9 @@ Lightroom Lua ──┘
   add detector policy to either adapter.
 - APP GUI/export code stays under `APP/filmcrop`.
 - Lightroom metadata, virtual copies, and develop settings stay in Lua.
+- Capture One selection, clone variants, pixel crop conversion, and scripting
+  installation stay under `NegativeCutter-CaptureOne`. Its bridge invokes the
+  same packaged JSON detector; it does not own or copy detector policy.
 - `NegativeCutter-135.lrplugin/RecognitionWorkflow.lua` owns the shared
   settings, preview-mode, progress, cancellation, and outcome flow used by
   Detect Frames and Batch Process. The two menu files remain thin entry
@@ -35,6 +38,12 @@ core modules.
 Lightroom entry modules load shared Lua code with `dofile()` from the plugin
 root and use SDK 5/6-era APIs. This preserves the existing Lightroom Classic
 10+ loading boundary without requiring newer module registration behavior.
+
+Capture One's first compatibility boundary is macOS Capture One 23 / 16.1.
+The adapter uses the app's AppleScript dictionary for selected variants,
+source paths/dimensions, `clone variant`, pixel `crop`, and adjustment
+`rotation`. Its stable TSV bridge protocol keeps AppleScript out of JSON and
+geometry parsing while the detector remains the existing JSON executable.
 
 ## Change rule
 

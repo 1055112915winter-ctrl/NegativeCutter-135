@@ -1,0 +1,84 @@
+"""Command-line bridge between Capture One AppleScript and NegativeCutter."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Optional, Sequence
+
+from . import __version__
+from .engine import EngineError, detect, self_test
+from .geometry import GeometryError, build_plan
+from .metadata import read_orientation
+from .protocol import render_error, render_tsv
+
+
+FILM_FORMATS = ("auto", "35mm", "645", "6x6", "6x7", "6x8", "6x9")
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="negativecutter-captureone")
+    parser.add_argument("--version", action="version", version=__version__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    check = subparsers.add_parser("self-test", help="verify the detector runtime")
+    check.add_argument("--engine", type=Path)
+
+    run = subparsers.add_parser("detect", help="create a Capture One crop plan")
+    run.add_argument("--image", required=True, type=Path)
+    run.add_argument("--c1-width", required=True, type=int)
+    run.add_argument("--c1-height", required=True, type=int)
+    run.add_argument("--frames", type=int, default=0)
+    run.add_argument("--cleanup-scale", type=float, default=0.5)
+    run.add_argument("--format", choices=FILM_FORMATS, default="auto")
+    run.add_argument("--engine", type=Path)
+    run.add_argument("--protocol", choices=("tsv", "json"), default="tsv")
+    return parser
+
+
+def _json_dump(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        if args.command == "self-test":
+            payload = self_test(explicit_engine=args.engine)
+            print(_json_dump({"ok": True, "bridgeVersion": __version__, "engine": payload}))
+            return 0
+
+        detection = detect(
+            args.image,
+            args.c1_width,
+            args.c1_height,
+            expected_frames=args.frames,
+            cleanup_scale=args.cleanup_scale,
+            film_format=args.format,
+            explicit_engine=args.engine,
+        )
+        plan = build_plan(
+            detection,
+            args.c1_width,
+            args.c1_height,
+            read_orientation(args.image),
+        )
+        if args.protocol == "json":
+            print(_json_dump({"ok": True, **plan.as_dict()}))
+        else:
+            print(render_tsv(plan))
+        return 0
+    except (EngineError, GeometryError, OSError, ValueError) as exc:
+        error_type = exc.__class__.__name__
+        if getattr(args, "protocol", "json") == "tsv":
+            print(render_error(error_type, exc))
+        else:
+            print(_json_dump({"ok": False, "errorType": error_type, "error": str(exc)}))
+        print(str(exc), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
