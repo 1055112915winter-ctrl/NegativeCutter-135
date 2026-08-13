@@ -10,5 +10,6 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PLUGIN_ROOT" /usr/bin/python3 \
 
 osacompile -o "$COMPILED_SCRIPT" \
   "$PLUGIN_ROOT/scripts/NegativeCutter - 检测与批量处理.applescript"
+osacompile -o "$COMPILED_SCRIPT" "$PLUGIN_ROOT/scripts/worker.applescript"
 
 echo "Capture One adapter tests: PASS"

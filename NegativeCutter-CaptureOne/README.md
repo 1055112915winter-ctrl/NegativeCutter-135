@@ -16,8 +16,7 @@ Capture One 23 AppleScript
 ## 当前已实现
 
 - 单张或多选批量处理；
-- 自动判断，或显式选择 35mm、645、6×6、6×7、6×8、6×9；
-- 自动帧数，或整批指定帧数；
+- 菜单入口一键自动判断 35mm 与单排 120 画幅及帧数；
 - 每帧创建一个 Capture One clone variant，不改原图；
 - 写入 Capture One 像素 crop 矩形；
 - TIFF / DNG EXIF 1–8 方向换算；
@@ -25,13 +24,21 @@ Capture One 23 AppleScript
 - 检测可疑、尺寸不一致或方向不明确时停止该图，不写危险裁切；
 - 本机 Capture One 23（16.1.0.126）Scripting Dictionary 编译契约。
 
+## 真实宿主基线
+
+- 已在 Capture One 23 / 16.1.0.126 临时 Session 完成菜单入口验收；
+- 支持的 DNG 样片保留原 variant，并创建 6 个带非零 crop 的克隆 variant；
+- Capture One 自身无法解码的 TIFF 样片会安全失败，不创建变体；
+- EXIF 5 / 7 TIFF 的方向换算已通过发布包 bridge 烟测，但由于宿主不支持这两张
+  测试 TIFF，未宣称完成真实 viewer 验收。
+
 ## 仍未宣称完成
 
-- 尚未在真实 Capture One catalog/session 中完成端到端验收；
 - 尚未提供 Lightroom 式实时裁切预览和四边拖动 UI；
 - Capture One 16.1 的 variant `name` 是只读，当前不自动命名帧 variant；
 - 当前是官方 Scripts 菜单集成，不是需要 Capture One 原生 SDK 的 `.coplugin`；
-- 当前安装器是开发预览，bridge 依赖本机 `/usr/bin/python3`。正式发布前需打包、签名、公证并完成目标机验证。
+- 当前安装器是开发预览，bridge 依赖本机 `/usr/bin/python3`；发布候选仅为
+  ad-hoc 签名，公开分发前仍需 Developer ID 签名、公证和独立目标机验证。
 
 ## 开发验证
 
@@ -62,7 +69,11 @@ NegativeCutter-CaptureOne/install.sh
 ```
 
 然后在 Capture One 中选择 `Scripts -> Update Scripts`，运行
-`NegativeCutter - 检测与批量处理`。
+`NegativeCutter - 自动检测与批量处理`。
+
+Capture One 23 的 Scripts 菜单会在脚本等待模态输入时触发 AppleEvent
+超时，因此 0.1.0 菜单入口固定为一键自动模式，并用系统通知返回摘要。
+开发 bridge 仍保留 `--frames` 与 `--format` 参数，便于诊断和后续界面集成。
 
 默认安装位置：
 

@@ -4,19 +4,26 @@ set -eu
 PLUGIN_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPOSITORY_ROOT=$(CDPATH= cd -- "$PLUGIN_ROOT/.." && pwd)
 CAPTURE_ONE_APP="/Applications/Capture One 23.app"
-ENGINE_SOURCE="$REPOSITORY_ROOT/NegativeCutter-135.lrplugin/NegativeCutter"
+if [ -x "$PLUGIN_ROOT/engine/NegativeCutter" ]; then
+  ENGINE_SOURCE="$PLUGIN_ROOT/engine"
+else
+  ENGINE_SOURCE="$REPOSITORY_ROOT/NegativeCutter-135.lrplugin/NegativeCutter"
+fi
 ENGINE_EXECUTABLE="$ENGINE_SOURCE/NegativeCutter"
 TARGET_PARENT="$HOME/Library/Application Support"
 TARGET_ROOT="$TARGET_PARENT/NegativeCutter Capture One"
 SCRIPTS_ROOT="$HOME/Library/Scripts/Capture One Scripts"
-SCRIPT_NAME="NegativeCutter - 检测与批量处理.scpt"
+SCRIPT_NAME="NegativeCutter - 自动检测与批量处理.scpt"
 SCRIPT_TARGET="$SCRIPTS_ROOT/$SCRIPT_NAME"
+LEGACY_SCRIPT_TARGET="$SCRIPTS_ROOT/NegativeCutter - 检测与批量处理.scpt"
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
 TEMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/negativecutter-captureone-install.XXXXXX")
 STAGED_ROOT="$TEMP_ROOT/NegativeCutter Capture One"
 STAGED_SCRIPT="$TEMP_ROOT/$SCRIPT_NAME"
+STAGED_WORKER="$STAGED_ROOT/worker.scpt"
 TARGET_BACKUP=""
 SCRIPT_BACKUP=""
+LEGACY_SCRIPT_BACKUP=""
 TARGET_INSTALLED=0
 SCRIPT_INSTALLED=0
 INSTALL_COMMITTED=0
@@ -30,6 +37,9 @@ cleanup() {
     fi
     if [ -n "$SCRIPT_BACKUP" ] && [ -e "$SCRIPT_BACKUP" ]; then
       mv "$SCRIPT_BACKUP" "$SCRIPT_TARGET"
+    fi
+    if [ -n "$LEGACY_SCRIPT_BACKUP" ] && [ -e "$LEGACY_SCRIPT_BACKUP" ]; then
+      mv "$LEGACY_SCRIPT_BACKUP" "$LEGACY_SCRIPT_TARGET"
     fi
     if [ "$TARGET_INSTALLED" -eq 1 ] && [ -e "$TARGET_ROOT" ]; then
       mv "$TARGET_ROOT" "$TARGET_ROOT.failed-$TIMESTAMP"
@@ -74,6 +84,7 @@ chmod 755 "$STAGED_ROOT/bin/negativecutter-captureone" "$STAGED_ROOT/engine/Nega
 
 osacompile -o "$STAGED_SCRIPT" \
   "$PLUGIN_ROOT/scripts/NegativeCutter - 检测与批量处理.applescript"
+osacompile -o "$STAGED_WORKER" "$PLUGIN_ROOT/scripts/worker.applescript"
 
 mkdir -p "$TARGET_PARENT" "$SCRIPTS_ROOT"
 
@@ -83,9 +94,14 @@ if [ -e "$TARGET_ROOT" ]; then
   echo "Previous adapter preserved at: $TARGET_BACKUP"
 fi
 if [ -e "$SCRIPT_TARGET" ]; then
-  SCRIPT_BACKUP="$SCRIPT_TARGET.backup-$TIMESTAMP"
+  SCRIPT_BACKUP="$TARGET_PARENT/NegativeCutter Capture One Menu Script.backup-$TIMESTAMP.scpt"
   mv "$SCRIPT_TARGET" "$SCRIPT_BACKUP"
   echo "Previous menu script preserved at: $SCRIPT_BACKUP"
+fi
+if [ -e "$LEGACY_SCRIPT_TARGET" ]; then
+  LEGACY_SCRIPT_BACKUP="$TARGET_PARENT/NegativeCutter Capture One Legacy Menu.backup-$TIMESTAMP.scpt"
+  mv "$LEGACY_SCRIPT_TARGET" "$LEGACY_SCRIPT_BACKUP"
+  echo "Legacy menu script preserved at: $LEGACY_SCRIPT_BACKUP"
 fi
 
 mv "$STAGED_ROOT" "$TARGET_ROOT"
@@ -98,4 +114,4 @@ INSTALL_COMMITTED=1
 
 echo "Installed Capture One adapter: $TARGET_ROOT"
 echo "Installed menu script: $SCRIPT_TARGET"
-echo "In Capture One, use Scripts > Update Scripts, then run NegativeCutter - 检测与批量处理."
+echo "In Capture One, use Scripts > Update Scripts, then run NegativeCutter - 自动检测与批量处理."

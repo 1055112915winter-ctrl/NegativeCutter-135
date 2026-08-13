@@ -12,6 +12,7 @@ class InstallContractTests(unittest.TestCase):
         cls.source = INSTALLER.read_text(encoding="utf-8")
 
     def test_installer_preserves_runtime_and_runs_gates_before_swap(self):
+        self.assertIn('if [ -x "$PLUGIN_ROOT/engine/NegativeCutter" ]', self.source)
         self.assertIn('/usr/bin/ditto "$ENGINE_SOURCE" "$STAGED_ROOT/engine"', self.source)
         self.assertIn("codesign --verify --deep --strict", self.source)
         self.assertLess(
@@ -28,6 +29,7 @@ class InstallContractTests(unittest.TestCase):
             "INSTALL_COMMITTED=0",
             'if [ "$INSTALL_COMMITTED" -ne 1 ]',
             'mv "$SCRIPT_BACKUP" "$SCRIPT_TARGET"',
+            'mv "$LEGACY_SCRIPT_BACKUP" "$LEGACY_SCRIPT_TARGET"',
             'mv "$TARGET_BACKUP" "$TARGET_ROOT"',
             "INSTALL_COMMITTED=1",
         ):
@@ -38,6 +40,14 @@ class InstallContractTests(unittest.TestCase):
         self.assertIn(".backup-$TIMESTAMP", self.source)
         self.assertNotIn('rm -rf -- "$TARGET_ROOT"', self.source)
         self.assertNotIn('rm -f -- "$SCRIPT_TARGET"', self.source)
+        self.assertIn("NegativeCutter Capture One Legacy Menu.backup-$TIMESTAMP.scpt", self.source)
+
+    def test_release_payload_engine_is_preferred_over_checkout_fallback(self):
+        bundled = self.source.index('ENGINE_SOURCE="$PLUGIN_ROOT/engine"')
+        checkout = self.source.index(
+            'ENGINE_SOURCE="$REPOSITORY_ROOT/NegativeCutter-135.lrplugin/NegativeCutter"'
+        )
+        self.assertLess(bundled, checkout)
 
 
 if __name__ == "__main__":
