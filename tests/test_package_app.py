@@ -19,10 +19,9 @@ class PackageAppScriptTest(unittest.TestCase):
         spec = SPEC.read_text(encoding="utf-8")
         plugin = ROOT / "NegativeCutter-135.lrplugin"
         plugin_init = (plugin / "filmcrop/__init__.py").read_text(encoding="utf-8")
-        plugin_api = (plugin / "filmcrop/api.py").read_text(encoding="utf-8")
         info = (plugin / "Info.lua").read_text(encoding="utf-8")
 
-        for source in (app_init, app_api, spec, plugin_init, plugin_api, info):
+        for source in (app_init, app_api, spec, plugin_init, info):
             self.assertIn(VER, source)
         self.assertIn("minor = 4", info)
         self.assertIn("revision = 7", info)

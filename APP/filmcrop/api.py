@@ -121,10 +121,17 @@ def analyze(req: AnalyzeRequest):
         return result
     except Exception as e:
         import traceback
+        from negativecutter_core.errors import error_payload
+
+        from filmcrop import diagnostics
+
+        code = diagnostics.classify_exception(e)
+        diagnostics.record_error(code, str(e), context="api:analyze")
         result = {"error": str(e), "traceback": traceback.format_exc()}
-        diagnostics = getattr(e, "diagnostics", None)
-        if isinstance(diagnostics, dict):
-            result.update(diagnostics)
+        result.update(error_payload(code))
+        diagnostics_info = getattr(e, "diagnostics", None)
+        if isinstance(diagnostics_info, dict):
+            result.update(diagnostics_info)
         return result
 
 
@@ -145,7 +152,15 @@ def crop(req: CropRequest):
         return {"output_paths": paths, "count": len(paths)}
     except Exception as e:
         import traceback
-        return {"error": str(e), "traceback": traceback.format_exc()}
+        from negativecutter_core.errors import error_payload
+
+        from filmcrop import diagnostics
+
+        code = diagnostics.classify_exception(e)
+        diagnostics.record_error(code, str(e), context="api:crop")
+        result = {"error": str(e), "traceback": traceback.format_exc()}
+        result.update(error_payload(code))
+        return result
 
 
 if app is not None:

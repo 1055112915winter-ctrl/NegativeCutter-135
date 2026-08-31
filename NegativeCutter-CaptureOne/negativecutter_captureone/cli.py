@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Optional, Sequence
 
-from . import __version__
+from . import __version__, diagnostics
 from .engine import EngineError, detect, self_test
 from .geometry import GeometryError, build_plan
 from .metadata import read_orientation
@@ -25,6 +25,11 @@ def _parser() -> argparse.ArgumentParser:
 
     check = subparsers.add_parser("self-test", help="verify the detector runtime")
     check.add_argument("--engine", type=Path)
+
+    feedback = subparsers.add_parser(
+        "feedback", help="build a diagnostic feedback bundle on the Desktop"
+    )
+    feedback.add_argument("--dest", type=Path)
 
     run = subparsers.add_parser("detect", help="create a Capture One crop plan")
     run.add_argument("--image", required=True, type=Path)
@@ -48,6 +53,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.command == "self-test":
             payload = self_test(explicit_engine=args.engine)
             print(_json_dump({"ok": True, "bridgeVersion": __version__, "engine": payload}))
+            return 0
+
+        if args.command == "feedback":
+            bundle = diagnostics.build_feedback_bundle(args.dest)
+            print("反馈包已生成: %s" % bundle)
+            print("请将该文件发给作者。小红书：李冬天 SimplyWinter")
             return 0
 
         detection = detect(
@@ -77,6 +88,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_json_dump({"ok": False, "errorType": error_type, "error": str(exc)}))
         print(str(exc), file=sys.stderr)
+        if isinstance(exc, EngineError):
+            # 面向用户的错因归类走 stderr，stdout 的 TSV/JSON 协议保持不变。
+            print(
+                "错因: %s [%s]" % (diagnostics.category_label(exc.category), exc.code),
+                file=sys.stderr,
+            )
+            if exc.hint:
+                print("建议: %s" % exc.hint, file=sys.stderr)
+            print("可运行 negativecutter-captureone feedback 生成反馈包发给作者。", file=sys.stderr)
         return 2
 
 

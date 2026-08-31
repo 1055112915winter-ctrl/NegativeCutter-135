@@ -96,11 +96,6 @@ class RecognitionUIContractTests(unittest.TestCase):
         self.assertIn("break", self.workflow)
         self.assertNotIn("deleteVirtual", self.workflow)
 
-    def test_http_entry_remains_outside_preview_pipeline(self):
-        source = (PLUGIN / "ImportAgent.lua").read_text(encoding="utf-8")
-        for forbidden in ("PreviewAgent", "PreviewRuntime", "previewModeDetect", "previewModeBatch"):
-            self.assertNotIn(forbidden, source)
-
     def test_native_progress_and_terminal_accounting_contracts_are_explicit(self):
         self.assertIn("LrTasks.pcall", self.workflow)
         self.assertNotIn("xpcall", self.workflow)

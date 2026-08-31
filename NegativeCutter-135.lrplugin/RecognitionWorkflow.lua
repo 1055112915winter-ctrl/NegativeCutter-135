@@ -4,8 +4,11 @@
 local LrBinding = import 'LrBinding'
 local LrDialogs = import 'LrDialogs'
 local LrFunctionContext = import 'LrFunctionContext'
+local LrPathUtils = import 'LrPathUtils'
 local LrTasks = import 'LrTasks'
 local LrView = import 'LrView'
+
+local ErrorCenter = dofile(LrPathUtils.child(_PLUGIN.path, "ErrorCenter.lua"))
 
 local RecognitionWorkflow = {}
 
@@ -268,7 +271,13 @@ function RecognitionWorkflow.new(dependencies)
     end)
 
     progress:done()
-    if not ok then stats.unexpectedError = tostring(unexpected) end
+    if not ok then
+      stats.unexpectedError = tostring(unexpected)
+      ErrorCenter.record({ code = "UNEXPECTED", source = "workflow", message = stats.unexpectedError })
+    end
+    if #stats.errors > 0 then
+      stats.errorSummary = ErrorCenter.summarize(ErrorCenter.recent(20))
+    end
     stats.processedPhotos = terminalPhotos
     stats.unprocessedPhotos = totalPhotos - terminalPhotos
     stats.terminal = terminalPhotos
@@ -287,6 +296,9 @@ function RecognitionWorkflow.new(dependencies)
       body = body .. "\n首个错误: " .. tostring(stats.errors[1]) ..
         "\n日志: ~/Library/Logs/Adobe/Lightroom/LrClassicLogs/NegativeCutter.log"
     end
+    if stats.errorSummary and #stats.errorSummary > 0 then
+      body = body .. "\n\n【错因归类】\n" .. table.concat(stats.errorSummary, "\n")
+    end
     if stats.unexpectedError then
       return "NegativeCutter - 未预期错误", body .. "\n\n" .. stats.unexpectedError, "critical"
     elseif stats.canceled then
@@ -299,6 +311,26 @@ function RecognitionWorkflow.new(dependencies)
       return "NegativeCutter - 部分完成", body, "warning"
     end
     return "NegativeCutter - 完成", body, "info"
+  end
+
+  -- 失败/部分完成时主动提供反馈包生成入口；成功路径保持原有单按钮弹窗。
+  function workflow.presentOutcome(stats, zeroSuccessIsFailure)
+    local title, body, severity = workflow.outcomePresentation(stats, zeroSuccessIsFailure)
+    local hasErrors = (stats.errors and #stats.errors > 0) or stats.unexpectedError ~= nil
+    if not ((severity == "critical" or severity == "warning") and hasErrors) then
+      return LrDialogs.message(title, body, severity)
+    end
+    if LrDialogs.confirm(title, body, "生成反馈包", "关闭") ~= "ok" then return end
+    local FeedbackPack = dofile(LrPathUtils.child(_PLUGIN.path, "FeedbackPack.lua"))
+    local zipPath, packError = FeedbackPack.run({ reason = "error_dialog" })
+    if zipPath then
+      LrDialogs.message("NegativeCutter - 反馈已就绪",
+        "反馈包已保存到桌面，包含诊断信息、错误归类和插件日志。\n请将 zip 文件发给作者。\n\n" .. zipPath ..
+        "\n\n小红书：李冬天 SimplyWinter", "info")
+    else
+      LrDialogs.message("NegativeCutter - 反馈包生成失败",
+        tostring(packError or "未知错误"), "critical")
+    end
   end
 
   return workflow

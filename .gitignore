@@ -75,7 +75,6 @@ NegativeCutter-135.lrplugin/tests/*
 NegativeCutter-135.lrplugin/scripts/
 NegativeCutter-135.lrplugin/CLAUDE.md
 NegativeCutter-135.lrplugin/debug_visualize.py
-NegativeCutter-135.lrplugin/filmcrop/gui/
 
 # Release packages
 release/

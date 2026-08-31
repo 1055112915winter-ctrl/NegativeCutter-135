@@ -37,6 +37,7 @@ a = Analysis(
         'filmcrop.detector',
         'filmcrop.export',
         'filmcrop.api',
+        'filmcrop.diagnostics',
         # canonical shared detection core
         'negativecutter_core',
         'negativecutter_core.detector',
@@ -44,6 +45,7 @@ a = Analysis(
         'negativecutter_core.formats',
         'negativecutter_core.orientation',
         'negativecutter_core.medium_format',
+        'negativecutter_core.errors',
         # GUI modules
         'filmcrop.gui',
         'filmcrop.gui.main_window',

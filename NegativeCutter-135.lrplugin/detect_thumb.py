@@ -52,6 +52,12 @@ elif sys.path[0] != _script_dir:
     sys.path.remove(_script_dir)
     sys.path.insert(0, _script_dir)
 
+# Development checkout layout: the canonical core (including the error
+# taxonomy) lives in <repo>/src. The packaged engine embeds it instead.
+_src_dir = str(Path(__file__).resolve().parent.parent / "src")
+if Path(_src_dir).is_dir() and _src_dir not in sys.path:
+    sys.path.insert(0, _src_dir)
+
 def _load_detector():
     """Delay detector loading so preview rendering remains a lightweight path."""
     try:
@@ -79,6 +85,19 @@ def _version_tuple(value):
         return (0,)
 
 
+def _taxonomy_payload(code):
+    """Attach category/hint from the canonical registry when importable.
+
+    The Lightroom ErrorCenter keeps its own mirror of this taxonomy, so a
+    missing core module only degrades the payload to a bare errorCode.
+    """
+    try:
+        from negativecutter_core.errors import error_payload
+        return error_payload(code)
+    except Exception:
+        return {"errorCode": code}
+
+
 def _error_code(message):
     text = str(message).lower()
     if "bad cpu type" in text or "exec format" in text or "architecture" in text:
@@ -89,6 +108,15 @@ def _error_code(message):
         return "SIGNATURE_OR_GATEKEEPER_BLOCKED"
     if "permission denied" in text or "cannot execute" in text:
         return "EXECUTION_PERMISSION_DENIED"
+    if (
+        "decode" in text
+        or "cannot identify image" in text
+        or "unidentifiedimageerror" in text
+        or "damaged" in text
+        or "truncated" in text
+        or "exif" in text
+    ):
+        return "IMAGE_DECODE_FAILED"
     return "ENGINE_LOAD_FAILED"
 
 
@@ -148,6 +176,8 @@ def _self_test():
     except Exception as exc:
         result.update(ok=False, errorCode=_error_code(exc), error=str(exc))
 
+    if not result["ok"]:
+        result.update(_taxonomy_payload(result["errorCode"]))
     print(json.dumps(result, separators=(",", ":")))
     return 0 if result["ok"] else 1
 
@@ -245,6 +275,7 @@ def main():
 
     if not Path(thumb_path).exists():
         result = {"error": f"文件不存在: {thumb_path}"}
+        result.update(_taxonomy_payload("FILE_NOT_FOUND"))
         print(json.dumps(result, separators=(",", ":")))
         sys.exit(1)
 
@@ -283,7 +314,8 @@ def main():
         import traceback
         tb = traceback.format_exc()
         _log(f"analyze_image FAILED: {e}\n{tb}")
-        result = {"error": str(e), "errorCode": _error_code(e), "traceback": tb}
+        result = {"error": str(e), "traceback": tb}
+        result.update(_taxonomy_payload(_error_code(e)))
         diagnostics = getattr(e, "diagnostics", None)
         if isinstance(diagnostics, dict):
             result.update(diagnostics)
@@ -301,5 +333,7 @@ if __name__ == "__main__":
     except Exception as _e:
         tb = traceback.format_exc()
         _log(f"main FAILED: {_e}\n{tb}")
-        print(json.dumps({"error": f"未预期的错误: {_e}", "traceback": tb}, separators=(",", ":")))
+        result = {"error": f"未预期的错误: {_e}", "traceback": tb}
+        result.update(_taxonomy_payload("UNEXPECTED"))
+        print(json.dumps(result, separators=(",", ":")))
         sys.exit(1)

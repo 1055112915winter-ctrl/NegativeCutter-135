@@ -4,8 +4,8 @@
   Lightroom Classic ships JSON.lua (uppercase, method-call API) but does
   NOT register a `json` toolkit script — `require("json")` fails with
   "Could not load toolkit script: json". Plugin code loads this file via
-  `dofile(LrPathUtils.child(pluginPath, "json.lua"))` (see ImportAgent.lua
-  and ProcessAgent.lua module-level loaders) instead of require().
+  `dofile(LrPathUtils.child(pluginPath, "json.lua"))` (see ProcessAgent.lua
+  module-level loader) instead of require().
 
   Scope: covers the JSON shapes produced by detect_thumb.py and the
   filmcrop_e2e.json watch sidecar — objects, arrays, numbers (int/float/
@@ -113,7 +113,7 @@ function M.decode(s)
   return val
 end
 
--- Minimal encode for the HTTP API request body in ImportAgent (line 535).
+-- Minimal encode for engine request payloads (e.g. ProcessAgent.renderPreview).
 -- Supports: nil, boolean, number, string (no \uXXXX), table (array if 1..#t
 -- contiguous numeric keys, object otherwise). Strings are escaped for ", \,
 -- and control chars 0x00-0x1F per JSON spec; everything else passes through.

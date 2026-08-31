@@ -7,63 +7,29 @@ local LrView = import 'LrView'
 local LrPrefs = import 'LrPrefs'
 local LrPathUtils = import 'LrPathUtils'
 local LrFileUtils = import 'LrFileUtils'
-local LrTasks = import 'LrTasks'
 
 local prefs = LrPrefs.prefsForPlugin()
-local json = dofile(LrPathUtils.child(_PLUGIN.path, 'json.lua'))
+local ErrorCenter = dofile(LrPathUtils.child(_PLUGIN.path, 'ErrorCenter.lua'))
 
-local function shellEscape(value)
-  return '"' .. tostring(value):gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('%$', '\\$')
-    :gsub('`', '\\`'):gsub('\n', '\\n') .. '"'
-end
-
-local function engineSelfTest(path)
-  local outputPath = LrPathUtils.child(
-    LrPathUtils.getStandardFilePath('temp'),
-    'negativecutter-plugin-self-test.json'
-  )
-  local command = shellEscape(path) .. ' --self-test > ' .. shellEscape(outputPath) .. ' 2>&1'
-  local exitCode = LrTasks.execute(command)
-  local file = io.open(outputPath, 'r')
-  local output = file and (file:read('*a') or '') or ''
-  if file then file:close() end
-  LrFileUtils.delete(outputPath)
-  local firstBrace = output:find('{')
-  local payload
-  if firstBrace then
-    local ok, decoded = pcall(function() return json.decode(output:sub(firstBrace)) end)
-    if ok and type(decoded) == 'table' then payload = decoded end
-  end
-  if exitCode == 0 and payload and payload.ok == true then
+-- 引擎自检的执行与错因判定统一由 ErrorCenter 承担（--self-test 结构化 JSON）。
+local function engineSelfTestStatus()
+  local check = ErrorCenter.runEngineSelfTest()
+  if check.ok then
     return string.format('✓ 引擎自检通过 (%s, macOS %s)',
-      tostring(payload.architecture or '?'), tostring(payload.macOSVersion or '?'))
+      tostring(check.payload and check.payload.architecture or '?'),
+      tostring(check.payload and check.payload.macOSVersion or '?'))
   end
-  local code = payload and payload.errorCode or 'ENGINE_NOT_STARTABLE'
-  local detail = payload and payload.error or output:gsub('%s+', ' ')
-  local lowerOutput = output:lower()
-  if not payload then
-    if lowerOutput:find('bad cpu type') or lowerOutput:find('exec format') then
-      code = 'UNSUPPORTED_ARCHITECTURE'
-    elseif lowerOutput:find('dyld') or lowerOutput:find('library not loaded') then
-      code = 'DEPENDENCY_LOAD_FAILED'
-    elseif lowerOutput:find('operation not permitted') or lowerOutput:find('code signing')
-      or lowerOutput:find('killed') then
-      code = 'SIGNATURE_OR_GATEKEEPER_BLOCKED'
-    end
-  end
-  if detail == '' then detail = '进程未返回诊断 JSON' end
-  return string.format('✗ 引擎自检失败 [%s]: %s', code, detail:sub(1, 260))
+  local info = ErrorCenter.classify(check.code)
+  local detail = (check.payload and check.payload.error)
+    or (check.output or ''):gsub('%s+', ' ')
+  if detail == '' then detail = info.hint end
+  return string.format('✗ 引擎自检失败 [%s]（%s）%s',
+    info.code, info.categoryLabel, detail:sub(1, 240))
 end
 
 return {
   sectionsForTopOfDialog = function(f, propertyTable)
     -- 确保默认值
-    if not prefs.pythonPath then
-      prefs.pythonPath = '/usr/bin/python3'
-    end
-    if not prefs.detectorScript then
-      prefs.detectorScript = LrPathUtils.child(_PLUGIN.path, 'detect_thumb.py')
-    end
     if not prefs.expectedFrames then
       prefs.expectedFrames = 6
     end
@@ -87,7 +53,7 @@ return {
     local hasExe = fileExists(bundledExe)
     local scriptStatus
     if hasExe then
-      scriptStatus = engineSelfTest(bundledExe)
+      scriptStatus = engineSelfTestStatus()
     elseif hasScript then
       scriptStatus = "✗ 只有开发脚本，未找到可运行的打包引擎（不会回退系统 Python）"
     else

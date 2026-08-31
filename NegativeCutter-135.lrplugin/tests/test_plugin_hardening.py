@@ -11,16 +11,9 @@ PLUGIN = Path(__file__).resolve().parents[1]
 
 
 class PluginHardeningTests(unittest.TestCase):
-    def test_shutdown_preserves_watch_cleanup_while_closing_previews(self):
+    def test_shutdown_closes_previews(self):
         source = (PLUGIN / "Shutdown.lua").read_text(encoding="utf-8")
-        for required in (
-            "PreviewAgent.closeAll()",
-            "prefs.watchActive = false",
-            "prefs.watchJsonPath = nil",
-            "prefs.autoWatchActive = false",
-            "prefs.autoWatchJsonPath = nil",
-        ):
-            self.assertIn(required, source)
+        self.assertIn("PreviewAgent.closeAll()", source)
 
     def _write_manifest(self, plugin: Path):
         entries = []
@@ -302,6 +295,10 @@ class PluginHardeningTests(unittest.TestCase):
         self.assertLess(source.index("-name '__pycache__'"), source.index("RELEASE-MANIFEST.sha256").__int__())
 
     def test_api_module_imports_without_fastapi(self):
+        # The HTTP API server ships only with the standalone APP; the plugin
+        # no longer bundles filmcrop/api.py. The graceful-degradation contract
+        # (import succeeds and has_api() is False without fastapi) now guards
+        # the APP copy.
         code = f"""
 import importlib.abc
 import importlib.util
@@ -314,7 +311,7 @@ class BlockOptionalApi(importlib.abc.MetaPathFinder):
         return None
 
 sys.meta_path.insert(0, BlockOptionalApi())
-spec = importlib.util.spec_from_file_location('filmcrop_api_without_fastapi', {str(PLUGIN / 'filmcrop' / 'api.py')!r})
+spec = importlib.util.spec_from_file_location('filmcrop_api_without_fastapi', {str(PLUGIN.parent / 'APP' / 'filmcrop' / 'api.py')!r})
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 print(module.has_api())
@@ -354,9 +351,13 @@ print(module.has_api())
         self.assertNotIn("local retryCmd = cmd ..", source)
 
     def test_plugin_manager_runs_structured_engine_self_test(self):
-        source = (PLUGIN / "PluginInfoProvider.lua").read_text(encoding="utf-8")
-        for required in ("--self-test", "errorCode", "ENGINE_NOT_STARTABLE", "引擎自检通过"):
-            self.assertIn(required, source)
+        # 自检执行与错因判定已迁移到 ErrorCenter.lua；插件管理器页负责调用与展示。
+        center = (PLUGIN / "ErrorCenter.lua").read_text(encoding="utf-8")
+        for required in ("--self-test", "errorCode", "ENGINE_NOT_STARTABLE"):
+            self.assertIn(required, center)
+        provider = (PLUGIN / "PluginInfoProvider.lua").read_text(encoding="utf-8")
+        for required in ("ErrorCenter.runEngineSelfTest", "引擎自检通过"):
+            self.assertIn(required, provider)
 
     def test_distribution_workflows_fail_closed_and_use_independent_gates(self):
         root = PLUGIN.parent

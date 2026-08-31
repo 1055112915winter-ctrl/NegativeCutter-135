@@ -177,14 +177,4 @@ do
     "rename failures must remain nonfatal warnings")
 end
 
--- Legacy wrapper remains exactly two-return and delegates to the new stages.
-do
-  local oldDetect, oldCreate = ProcessAgent.detectPhoto, ProcessAgent.createVirtualCopies
-  ProcessAgent.detectPhoto = function() return { frames = {} } end
-  ProcessAgent.createVirtualCopies = function() return { status = "success", createdCount = 3, attemptedFrames = 3, errors = {} } end
-  local count, err, third = ProcessAgent.detectAndCrop({}, {}, 6, "scan.tif", "35mm")
-  assert(count == 3 and err == nil and third == nil, "legacy wrapper contract changed")
-  ProcessAgent.detectPhoto, ProcessAgent.createVirtualCopies = oldDetect, oldCreate
-end
-
 print("process pipeline tests passed")

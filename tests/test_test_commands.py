@@ -44,7 +44,9 @@ class TestCommandContractTests(unittest.TestCase):
             if path.name != "test_test_commands.py"
         }
         deterministic = {
+            "test_app_diagnostics.py",
             "test_core_compatibility.py",
+            "test_error_taxonomy.py",
             "test_format_api_routing.py",
             "test_format_registry.py",
             "test_lua_adapter_contracts.py",

@@ -415,6 +415,11 @@ class MainWindow(QMainWindow):
         self._act_stop_api.triggered.connect(self._on_stop_api)
         tools_menu.addAction(self._act_stop_api)
 
+        help_menu = menu_bar.addMenu("帮助 (&H)")
+        feedback_act = QAction("问题反馈 (&F)...", self)
+        feedback_act.triggered.connect(self._export_feedback)
+        help_menu.addAction(feedback_act)
+
     def _build_toolbar(self):
         tb = QToolBar("Main")
         self.addToolBar(tb)
@@ -638,13 +643,13 @@ class MainWindow(QMainWindow):
             self._debug_info = result.get("debug")
             self._crop_angle = result.get("cropAngle", 0.0)
         except Exception as e:
+            from filmcrop import diagnostics
+
             tb = traceback.format_exc()
+            code = diagnostics.classify_exception(e)
+            diagnostics.record_error(code, str(e), context="detect")
             self._status.showMessage(f"检测失败: {e}")
-            QMessageBox.critical(
-                self, "检测失败",
-                f"NegativeCutter v{__version__}\n\n"
-                f"帧检测过程中发生错误:\n\n{str(e)}\n\n{tb}"
-            )
+            self._show_error_dialog("检测失败", code, str(e), detail=tb)
             return
         finally:
             progress.close()
@@ -652,9 +657,15 @@ class MainWindow(QMainWindow):
 
         elapsed = time.time() - t0
         if not detected_frames:
+            from filmcrop import diagnostics
+            from negativecutter_core.errors import classify
+
             message = result.get("error", "未检测到可用帧，请调整预期帧数后重试。")
+            diagnostics.record_error("NO_FRAMES_DETECTED", message, context="detect")
             self._status.showMessage(message)
-            QMessageBox.warning(self, "检测失败", message)
+            QMessageBox.warning(
+                self, "检测失败", f"{message}\n\n建议: {classify('NO_FRAMES_DETECTED').hint}"
+            )
             return
 
         self._clear_edit_history()
@@ -1104,13 +1115,59 @@ class MainWindow(QMainWindow):
                 on_frame=_on_frame,
             )
         except Exception as e:
-            QMessageBox.warning(
-                self, "导出失败",
-                f"NegativeCutter v{__version__}\n\n图像导出失败: {e}"
+            import traceback
+
+            from filmcrop import diagnostics
+
+            code = diagnostics.classify_exception(e)
+            diagnostics.record_error(code, str(e), context="export")
+            self._show_error_dialog(
+                "导出失败", code, f"图像导出失败: {e}", detail=traceback.format_exc()
             )
 
         progress.setValue(len(self._frames))
         self._status.showMessage(f"已导出 {len(paths)} 张图像到 {out_dir}")
+
+    # ------------------------------------------------------------------ #
+    # Diagnostics / feedback
+    # ------------------------------------------------------------------ #
+
+    def _show_error_dialog(self, title: str, code: str, message: str, detail: str | None = None):
+        """归类后的错误弹窗：错因 + 建议，traceback 收进详情，附诊断包导出入口。"""
+        from negativecutter_core.errors import classify, category_label
+
+        info = classify(code)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Critical)
+        box.setWindowTitle(title)
+        box.setText(
+            f"NegativeCutter v{__version__}\n\n"
+            f"错因: {category_label(info.category)} [{info.code}]\n"
+            f"{message}\n\n"
+            f"建议: {info.hint}"
+        )
+        if detail:
+            box.setDetailedText(detail)
+        feedback_btn = box.addButton("导出诊断包", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is feedback_btn:
+            self._export_feedback()
+
+    def _export_feedback(self):
+        from filmcrop import diagnostics
+
+        try:
+            zip_path = diagnostics.export_feedback_zip()
+        except Exception as e:
+            QMessageBox.warning(self, "导出失败", f"诊断包导出失败: {e}")
+            return
+        self._status.showMessage(f"诊断包已导出: {zip_path}")
+        QMessageBox.information(
+            self, "诊断包已生成",
+            f"诊断包已保存到:\n{zip_path}\n\n"
+            "请将该文件发给作者。\n小红书：李冬天 SimplyWinter"
+        )
 
 
 def main():

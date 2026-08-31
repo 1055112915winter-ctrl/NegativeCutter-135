@@ -17,6 +17,13 @@ class EngineTests(unittest.TestCase):
         self.image.write_bytes(b"fixture")
         self.engine = self.root / "NegativeCutter"
         self.engine.write_bytes(b"engine")
+        # 错误记录持久化隔离到临时目录，不污染真实日志目录
+        from negativecutter_captureone import diagnostics
+
+        store = self.root / "errors.jsonl"
+        patcher = mock.patch.object(diagnostics, "_store_path", return_value=store)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def payload(self):
         return {
@@ -55,6 +62,52 @@ class EngineTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(EngineError, "TEST: bad"):
             detect(self.image, 100, 50, explicit_engine=self.engine)
+
+    @mock.patch("negativecutter_captureone.engine.subprocess.run")
+    def test_detector_error_carries_structured_classification(self, run):
+        run.return_value = subprocess.CompletedProcess(
+            [],
+            1,
+            stdout=json.dumps(
+                {
+                    "errorCode": "IMAGE_DECODE_FAILED",
+                    "error": "bad",
+                    "category": "file",
+                    "hint": "换文件",
+                }
+            ),
+            stderr="",
+        )
+        with self.assertRaises(EngineError) as raised:
+            detect(self.image, 100, 50, explicit_engine=self.engine)
+        err = raised.exception
+        self.assertEqual(str(err), "IMAGE_DECODE_FAILED: bad")
+        self.assertEqual(err.code, "IMAGE_DECODE_FAILED")
+        self.assertEqual(err.category, "file")
+        self.assertEqual(err.hint, "换文件")
+
+    @mock.patch("negativecutter_captureone.engine.subprocess.run")
+    def test_unknown_engine_code_falls_back_to_unexpected(self, run):
+        from negativecutter_captureone import diagnostics
+
+        run.return_value = subprocess.CompletedProcess(
+            [], 1, stdout=json.dumps({"errorCode": "TEST", "error": "bad"}), stderr=""
+        )
+        with self.assertRaises(EngineError) as raised:
+            detect(self.image, 100, 50, explicit_engine=self.engine)
+        err = raised.exception
+        self.assertEqual(str(err), "TEST: bad")
+        self.assertEqual(err.code, "TEST")
+        self.assertEqual(err.category, "unexpected")
+        self.assertEqual(err.hint, diagnostics.TAXONOMY["UNEXPECTED"][1])
+
+    @mock.patch("negativecutter_captureone.engine.subprocess.run")
+    def test_non_json_output_is_classified_as_no_output(self, run):
+        run.return_value = subprocess.CompletedProcess([], 1, stdout="", stderr="boom")
+        with self.assertRaises(EngineError) as raised:
+            detect(self.image, 100, 50, explicit_engine=self.engine)
+        self.assertEqual(str(raised.exception), "detector failed: boom")
+        self.assertEqual(raised.exception.code, "ENGINE_NO_OUTPUT")
 
     def test_explicit_python_entry_uses_current_interpreter(self):
         script = self.root / "detect.py"

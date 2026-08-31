@@ -29,7 +29,6 @@ a = Analysis(
         'filmcrop',
         'filmcrop.detector',
         'filmcrop.export',
-        'filmcrop.api',
         'filmcrop.preview',
         # canonical shared detection core
         'negativecutter_core',
@@ -38,6 +37,7 @@ a = Analysis(
         'negativecutter_core.formats',
         'negativecutter_core.orientation',
         'negativecutter_core.medium_format',
+        'negativecutter_core.errors',
         # rawpy + LibRaw for DNG decoding
         'rawpy',
         # PIL image plugins (lazy-loaded, must be explicit for PyInstaller)

@@ -8,7 +8,9 @@ cd "$ROOT"
 # run_fixture_tests.sh with their required assets and must not appear as an
 # apparently-green suite full of expected skips here.
 for pattern in \
+  test_app_diagnostics.py \
   test_core_compatibility.py \
+  test_error_taxonomy.py \
   test_format_api_routing.py \
   test_format_registry.py \
   'test_gui_*.py' \
@@ -34,6 +36,7 @@ do
 done
 
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_applier_rotation_safety.lua
+python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_error_center.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_process_agent_orientation.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_preview_agent.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_preview_runtime.lua

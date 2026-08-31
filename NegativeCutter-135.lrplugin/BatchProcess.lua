@@ -60,8 +60,7 @@ LrTasks.startAsyncTask(function()
   local progress = LrProgressScope { title = "NegativeCutter - 批量处理", caption = "准备处理" }
   progress:setCancelable(true)
   local stats = runRecognition(catalog, photos, settings, runtime, { progress = progress })
-  local title, body, severity = outcomePresentation(stats)
-  LrDialogs.message(title, body, severity)
+  workflow.presentOutcome(stats, true)
 end)
 
 return { runRecognition = runRecognition, outcomePresentation = outcomePresentation }

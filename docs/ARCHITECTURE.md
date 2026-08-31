@@ -27,6 +27,13 @@ Capture One AS ─┘
   settings, preview-mode, progress, cancellation, and outcome flow used by
   Detect Frames and Batch Process. The two menu files remain thin entry
   adapters that provide their titles, preference keys, and defaults.
+- `src/negativecutter_core/errors.py` owns the error taxonomy (errorCode →
+  category + user-facing hint). `NegativeCutter-135.lrplugin/ErrorCenter.lua`
+  and `NegativeCutter-CaptureOne/negativecutter_captureone/diagnostics.py`
+  hold adapter-side mirrors kept in sync by contract tests. Adapters record
+  classified errors as JSONL beside their logs and bundle them into the
+  feedback zip (`FeedbackPack.lua` / APP `diagnostics.py` / C1 `feedback`
+  subcommand); no error telemetry ever leaves the machine automatically.
 
 ## Compatibility boundary
 

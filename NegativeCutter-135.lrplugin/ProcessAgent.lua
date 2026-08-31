@@ -21,6 +21,7 @@ local json = dofile(LrPathUtils.child(pluginPath, "json.lua"))
 local ThumbnailAgent = dofile(LrPathUtils.child(pluginPath, "ThumbnailAgent.lua"))
 local ApplierAgent = dofile(LrPathUtils.child(pluginPath, "ApplierAgent.lua"))
 local CropCleaner = dofile(LrPathUtils.child(pluginPath, "CropCleaner.lua"))
+local ErrorCenter = dofile(LrPathUtils.child(pluginPath, "ErrorCenter.lua"))
 
 local logger = LrLogger('NegativeCutter.ProcessAgent')
 logger:enable("logfile")
@@ -120,28 +121,6 @@ local function packagedEnginePath()
 end
 
 -- ------------------------------------------------------------------
--- findPythonPath — 统一查找 Python 3 解释器
--- ------------------------------------------------------------------
-local _cachedPythonPath = nil
-
-function ProcessAgent.findPythonPath()
-  if _cachedPythonPath then
-    return _cachedPythonPath
-  end
-
-  local possiblePythons = {"/Library/Frameworks/Python.framework/Versions/3.14/bin/python3", "/usr/bin/python3", "/usr/local/bin/python3", "/opt/homebrew/bin/python3"}
-  for _, pyPath in ipairs(possiblePythons) do
-    if LrFileUtils.exists(pyPath) then
-      _cachedPythonPath = pyPath
-      return pyPath
-    end
-  end
-
-  _cachedPythonPath = "python3"  -- fallback
-  return "python3"
-end
-
--- ------------------------------------------------------------------
 -- parseJSON — 解析 detect_thumb.py 的 stdout JSON (uses require("json"))
 -- ------------------------------------------------------------------
 function ProcessAgent.parseJSON(jsonStr)
@@ -165,6 +144,10 @@ function ProcessAgent.parseJSON(jsonStr)
     sourceHeight = tonumber(raw.sourceHeight) or 0,
     cropAngle    = tonumber(raw.cropAngle) or 0.0,
     error        = raw.error,
+    errorCode    = raw.errorCode,
+    category     = raw.category,
+    hint         = raw.hint,
+    traceback    = raw.traceback,
     _diag        = raw._diag,
     debug        = raw.debug,
     loader       = raw.loader,
@@ -229,7 +212,9 @@ function ProcessAgent.analyzeWithPython(thumbPath, expectedFrames, originalPath,
   end
 
   if not fileExists(localExePath) then
-    return nil, "检测引擎不存在: 未找到 NegativeCutter 可执行文件"
+    local err = "检测引擎不存在: 未找到 NegativeCutter 可执行文件"
+    ErrorCenter.record({ code = "ENGINE_MISSING", source = "engine", message = err })
+    return nil, err .. "\n建议: " .. ErrorCenter.classify("ENGINE_MISSING").hint
   end
 
   -- 优先使用缩略图；若缩略图不可用，尝试原图
@@ -239,7 +224,9 @@ function ProcessAgent.analyzeWithPython(thumbPath, expectedFrames, originalPath,
       logger:trace("缩略图不可用，fallback 到原图: " .. originalPath)
       inputPath = originalPath
     else
-      return nil, "缩略图不存在且无原图 fallback: " .. (thumbPath or "nil")
+      local err = "缩略图不存在且无原图 fallback: " .. (thumbPath or "nil")
+      ErrorCenter.record({ code = "THUMBNAIL_UNAVAILABLE", source = "thumbnail", message = err })
+      return nil, err .. "\n建议: " .. ErrorCenter.classify("THUMBNAIL_UNAVAILABLE").hint
     end
   end
 
@@ -343,29 +330,37 @@ function ProcessAgent.analyzeWithPython(thumbPath, expectedFrames, originalPath,
     end
 
     if exitCode ~= 0 then
-      local category = "运行时错误"
-      local lowerOutput = string.lower(output)
-      if lowerOutput:find("bad cpu type") or lowerOutput:find("exec format") then
-        category = "CPU 架构不兼容"
-      elseif lowerOutput:find("dyld") or lowerOutput:find("library not loaded") then
-        category = "系统版本或动态库不兼容"
-      elseif lowerOutput:find("code signing") or lowerOutput:find("operation not permitted") then
-        category = "签名或 Gatekeeper 阻止启动"
-      elseif lowerOutput:find("permission denied") or lowerOutput:find("cannot execute") then
-        category = "引擎没有执行权限"
-      end
-      local err = string.format("检测引擎执行失败 [%s] (路径: %s, 退出码: %d)", category, exePath, exitCode)
+      -- 错因归类由 ErrorCenter 统一判定；legacyCategory 保留既有用户文案习惯。
+      local code = ErrorCenter.classifyEngineFailure(exitCode, output)
+      local legacyCategory = ({
+        UNSUPPORTED_ARCHITECTURE = "CPU 架构不兼容",
+        DEPENDENCY_LOAD_FAILED = "系统版本或动态库不兼容",
+        SIGNATURE_OR_GATEKEEPER_BLOCKED = "签名或 Gatekeeper 阻止启动",
+        EXECUTION_PERMISSION_DENIED = "引擎没有执行权限",
+      })[code] or "运行时错误"
+      local err = string.format("检测引擎执行失败 [%s] (路径: %s, 退出码: %d)", legacyCategory, exePath, exitCode)
       if #output > 0 then err = err .. ": " .. string.sub(output, 1, 2000) end
-      return nil, err
+      ErrorCenter.record({
+        code = code, source = "engine", message = err,
+        context = { exePath = exePath, exitCode = exitCode },
+      })
+      return nil, err .. "\n建议: " .. ErrorCenter.classify(code).hint
     end
   end
 
   if #output == 0 then
-    return nil, "检测引擎无输出 (路径: " .. exePath .. ")"
+    local err = "检测引擎无输出 (路径: " .. exePath .. ")"
+    ErrorCenter.record({ code = "ENGINE_NO_OUTPUT", source = "engine", message = err,
+      context = { exePath = exePath, exitCode = exitCode } })
+    return nil, err .. "\n建议: " .. ErrorCenter.classify("ENGINE_NO_OUTPUT").hint
   end
 
   local result = ProcessAgent.parseJSON(output)
-  if not result then return nil, "无法解析JSON输出" end
+  if not result then
+    ErrorCenter.record({ code = "INVALID_ENGINE_OUTPUT", source = "engine",
+      message = "无法解析JSON输出", context = { exePath = exePath } })
+    return nil, "无法解析JSON输出\n建议: " .. ErrorCenter.classify("INVALID_ENGINE_OUTPUT").hint
+  end
   if result.error then
     local detail = result.error
     if result.loader or result.decodedWidth then
@@ -376,9 +371,20 @@ function ProcessAgent.analyzeWithPython(thumbPath, expectedFrames, originalPath,
         tostring(result.lrWidth or "?"),
         tostring(result.lrHeight or "?"))
     end
-    return nil, detail
+    if result.traceback then
+      logger:trace("引擎 traceback: " .. tostring(result.traceback))
+    end
+    local code = ErrorCenter.classifyEnginePayload(result)
+    ErrorCenter.record({ code = code, source = "engine", message = detail,
+      context = { exePath = exePath } })
+    return nil, detail .. "\n建议: " .. (result.hint or ErrorCenter.classify(code).hint)
   end
-  if not result.frames or #result.frames == 0 then return nil, "未检测到帧" end
+  if not result.frames or #result.frames == 0 then
+    ErrorCenter.record({ code = "NO_FRAMES_DETECTED", source = "engine",
+      message = "未检测到帧",
+      context = { inputPath = inputPath, expectedFrames = expectedFrames } })
+    return nil, "未检测到帧\n建议: " .. ErrorCenter.classify("NO_FRAMES_DETECTED").hint
+  end
 
   -- Log diagnostic info if available
   if result._diag then
@@ -622,7 +628,10 @@ function ProcessAgent.detectPhoto(photo, options)
   local thumbnailPath, thumbnailError = ProcessAgent.extractThumbnail(photo, options.thumbnailWidth or 2048)
   if not thumbnailPath then
     if type(originalPath) ~= "string" or originalPath == "" then
-      return nil, "缩略图获取失败 - " .. tostring(thumbnailError or "未知")
+      local err = "缩略图获取失败 - " .. tostring(thumbnailError or "未知")
+      ErrorCenter.record({ code = "THUMBNAIL_UNAVAILABLE", source = "thumbnail",
+        message = err, context = { fileName = fileName } })
+      return nil, err .. "\n建议: " .. ErrorCenter.classify("THUMBNAIL_UNAVAILABLE").hint
     end
     thumbnailPath = originalPath
   end
@@ -792,7 +801,11 @@ function ProcessAgent.createVirtualCopies(catalog, detection, options)
         if not success then applyError = err or "未知错误" end
       end)
       if applyError then
-        summary.errors[#summary.errors + 1] = string.format("%s: 第%d帧裁剪应用失败 - %s", detection.fileName or "scan", frameIndex, applyError)
+        local message = string.format("%s: 第%d帧裁剪应用失败 - %s", detection.fileName or "scan", frameIndex, applyError)
+        summary.errors[#summary.errors + 1] = message
+        ErrorCenter.record({ code = "CATALOG_WRITE_FAILED", source = "catalog",
+          message = message,
+          context = { fileName = detection.fileName or "scan", frameIndex = frameIndex } })
       else
         summary.createdCount = summary.createdCount + 1
       end
@@ -812,18 +825,6 @@ function ProcessAgent.createVirtualCopies(catalog, detection, options)
   end
   if #summary.errors > 0 then summary.status = "partial_failure" end
   return summary
-end
-
--- Legacy two-return wrapper retained for existing no-preview and HTTP-adjacent callers.
-function ProcessAgent.detectAndCrop(catalog, photo, expectedFrames, fileName, formatHint)
-  local detection, detectionError = ProcessAgent.detectPhoto(photo, {
-    expectedFrames = expectedFrames, formatHint = formatHint, filmType = prefs.filmType,
-  })
-  if not detection then return 0, detectionError end
-  detection.fileName = fileName or detection.fileName
-  local summary = ProcessAgent.createVirtualCopies(catalog, detection, {})
-  if summary.status ~= "success" then return summary.createdCount, table.concat(summary.errors, "; ") end
-  return summary.createdCount, nil
 end
 
 -- ------------------------------------------------------------------
