@@ -23,6 +23,8 @@ from .formats import (
     KNOWN_ASPECT_RATIOS,
     MEDIUM_FORMAT_ASPECT_RATIOS,
     MEDIUM_FORMAT_CODES,
+    format_spec,
+    normalize_format_code,
 )
 from .medium_format import should_use_medium_format
 
@@ -37,8 +39,15 @@ class DngDecodeSizeError(ValueError):
         self.diagnostics = diagnostics
 
 
-def _grayscale_2d(arr: np.ndarray) -> np.ndarray:
-    """Normalize grayscale or multichannel image data to a 2D array."""
+def _grayscale_2d(arr: np.ndarray, channel_mode: str = "mean") -> np.ndarray:
+    """Normalize grayscale or multichannel image data to a 2D array.
+
+    ``channel_mode`` selects the channel reduction for colour input:
+    ``"mean"`` averages R/G/B (legacy behaviour); ``"max"`` keeps the
+    brightest channel, which preserves gaps that are bright in only one
+    channel (e.g. colour-crossed negatives).  Grayscale input is identical
+    under both modes.
+    """
     arr = np.asarray(arr)
     if arr.ndim == 2:
         return arr
@@ -46,12 +55,25 @@ def _grayscale_2d(arr: np.ndarray) -> np.ndarray:
         if arr.shape[2] == 1:
             return arr[:, :, 0]
         if arr.shape[2] >= 3:
-            return arr[:, :, :3].astype(np.float32).mean(axis=2)
+            rgb = arr[:, :, :3].astype(np.float32)
+            if channel_mode == "max":
+                return rgb.max(axis=2)
+            return rgb.mean(axis=2)
     raise ValueError(f"Unsupported image array shape: {arr.shape}")
 
 
-def _stretch_uint8(arr: np.ndarray, contrast_enhance: bool = True) -> np.ndarray:
-    arr = _grayscale_2d(arr)
+def _stretch_uint8(
+    arr: np.ndarray,
+    contrast_enhance: bool = True,
+    channel_mode: str = "mean",
+    suppress_bright_bands: bool = False,
+) -> np.ndarray:
+    arr = _grayscale_2d(arr, channel_mode=channel_mode)
+    if suppress_bright_bands:
+        # P1-6: mask light-leak bands brighter than the gap plateau *before*
+        # the percentile stretch, which would otherwise compress the
+        # leak-vs-plateau excess away (see _suppress_bright_scan_bands).
+        arr = _suppress_bright_scan_bands(arr)
     if arr.dtype != np.uint8:
         max_val = float(np.max(arr)) if arr.size else 0.0
         if max_val <= 0:
@@ -179,7 +201,7 @@ def _load_dng_subifd(path: str) -> np.ndarray:
         return img_data.squeeze().astype(np.uint16)
 
 
-def _load_raw_dng_array(path: str, contrast_enhance: bool = True) -> tuple[np.ndarray, str]:
+def _load_raw_dng_array(path: str, contrast_enhance: bool = True, suppress_bright_bands: bool = False) -> tuple[np.ndarray, str]:
     """Load DNG RAW data, trying rawpy → native SubIFD → Pillow fallback."""
     # 1. rawpy (best quality, widest camera support)
     try:
@@ -187,19 +209,19 @@ def _load_raw_dng_array(path: str, contrast_enhance: bool = True) -> tuple[np.nd
 
         with rawpy.imread(path) as raw:
             arr = np.array(raw.raw_image_visible)
-        return _stretch_uint8(arr, contrast_enhance), "rawpy"
+        return _stretch_uint8(arr, contrast_enhance, suppress_bright_bands=suppress_bright_bands), "rawpy"
     except Exception:
         pass
 
     # 2. Native SubIFD parser (pure Python, no external deps)
     try:
         arr = _load_dng_subifd(path)
-        return _stretch_uint8(arr, contrast_enhance), "subifd"
+        return _stretch_uint8(arr, contrast_enhance, suppress_bright_bands=suppress_bright_bands), "subifd"
     except Exception:
         pass
 
     # 3. Pillow (reads only embedded preview; will be rejected by size gate)
-    return _load_pillow_image_array(path, contrast_enhance), "pillow_fallback"
+    return _load_pillow_image_array(path, contrast_enhance, suppress_bright_bands=suppress_bright_bands), "pillow_fallback"
 
 
 def load_dng_preview_array(path: str) -> tuple[np.ndarray, str, int]:
@@ -241,7 +263,12 @@ def load_dng_preview_array(path: str) -> tuple[np.ndarray, str, int]:
     return arr, "pillow_fallback", _bit_depth_from_array(arr)
 
 
-def _load_pillow_image_array(path: str, contrast_enhance: bool = True) -> np.ndarray:
+def _load_pillow_image_array(
+    path: str,
+    contrast_enhance: bool = True,
+    channel_mode: str = "mean",
+    suppress_bright_bands: bool = False,
+) -> np.ndarray:
     """Load image as grayscale uint8 ndarray, handling 16-bit TIFF.
 
     With ``contrast_enhance=True`` (default), apply a percentile-based
@@ -251,24 +278,56 @@ def _load_pillow_image_array(path: str, contrast_enhance: bool = True) -> np.nda
     content, which is the dominant cue for boundary detection. Percentiles
     are estimated on a stride-8 subsample for speed (~50 ms vs ~2 s on a
     200 MP scan); the stretch itself is applied to the full array.
+
+    ``channel_mode="max"`` keeps the brightest of R/G/B instead of the
+    luma mean for colour input; grayscale sources are unaffected.
     """
     with Image.open(path) as img:
         if img.mode in ("I;16", "I;16B", "I;16N", "I"):
             arr = np.array(img)
         elif img.mode != "L":
-            arr = np.array(img.convert("L"))
+            if channel_mode == "max":
+                arr = np.array(img.convert("RGB"))
+            else:
+                arr = np.array(img.convert("L"))
         else:
             arr = np.array(img)
 
-    return _stretch_uint8(arr, contrast_enhance)
+    return _stretch_uint8(arr, contrast_enhance, channel_mode=channel_mode,
+                          suppress_bright_bands=suppress_bright_bands)
 
 
-def _load_image_array(path: str, contrast_enhance: bool = True, return_loader: bool = False):
+def _load_image_array(
+    path: str,
+    contrast_enhance: bool = True,
+    return_loader: bool = False,
+    channel_mode: str = "mean",
+    suppress_bright_bands: bool = False,
+):
     if Path(path).suffix.lower() == ".dng":
-        arr, loader = _load_raw_dng_array(path, contrast_enhance)
+        # DNG raw/SubIFD paths yield single-channel data; channel_mode is
+        # meaningless there and always falls back to "mean".
+        arr, loader = _load_raw_dng_array(path, contrast_enhance, suppress_bright_bands)
     else:
-        arr, loader = _load_pillow_image_array(path, contrast_enhance), "pillow"
+        arr, loader = (
+            _load_pillow_image_array(
+                path, contrast_enhance, channel_mode=channel_mode,
+                suppress_bright_bands=suppress_bright_bands,
+            ),
+            "pillow",
+        )
     return (arr, loader) if return_loader else arr
+
+
+def _is_color_image_path(path: str) -> bool:
+    """Cheap colour probe via the container mode (no pixel decode)."""
+    if Path(path).suffix.lower() == ".dng":
+        return False
+    try:
+        with Image.open(path) as img:
+            return img.mode not in ("1", "L", "LA", "I", "I;16", "I;16B", "I;16N")
+    except Exception:
+        return False
 
 
 def _validate_dng_decode_size(
@@ -455,27 +514,6 @@ def _enforce_boundary_consistency(boundaries, all_peaks, size, expected_frames):
     return boundaries
 
 
-def refine_boundaries(boundaries, arr, expected_frames, size):
-    """Drop weakest boundaries if we have too many.
-
-    NOTE: with the current pipeline (find_boundaries → _enforce_boundary_consistency)
-    the boundary count always equals expected_frames + 1, so this function is
-    effectively a no-op.  Kept as a safety net in case a future change introduces
-    extra boundaries.
-    """
-    if len(boundaries) <= expected_frames + 1:
-        return boundaries
-    depths = []
-    for i in range(1, len(boundaries) - 1):
-        b = boundaries[i]
-        left_avg = np.mean(arr[max(0, b - 5):b])
-        right_avg = np.mean(arr[b:min(size, b + 5)])
-        depths.append((b, abs(left_avg - right_avg)))
-    depths.sort(key=lambda x: x[1], reverse=True)
-    kept = sorted([d[0] for d in depths[: expected_frames - 1]])
-    return [0] + kept + [size]
-
-
 def evaluate_uniformity(boundaries):
     """Score how evenly spaced boundaries are."""
     widths = [boundaries[i + 1] - boundaries[i] for i in range(len(boundaries) - 1)]
@@ -573,6 +611,14 @@ def gap_edges_from_boundaries(arr, boundaries, expected_frames, size, mode="vall
     has moved a fraction ``drop_frac`` of the way from plateau toward content
     — i.e. once we are firmly past the plateau-to-content transition.
 
+    ``drop_frac`` is chosen per gap from the local plateau-to-content
+    contrast ``range_``: high-contrast gaps (range_ >= 0.30) use 0.10 to walk
+    further into the transition, mid-contrast gaps (0.18 <= range_ < 0.30)
+    keep the legacy 0.15, and mushy low-contrast gaps (range_ < 0.18) bail
+    out earlier with 0.22.  When ``range_`` falls below ``min_range`` (0.06)
+    the plateau cannot be told from noise and the symmetric ``soft_floor``
+    fallback applies instead.
+
     Robustness notes:
     * Plateau direction is inferred from the data (local-vs-percentile), not
       from the ``mode`` argument, because mode selection is variance-based and
@@ -590,9 +636,8 @@ def gap_edges_from_boundaries(arr, boundaries, expected_frames, size, mode="vall
     max_gap = int(pstep * 0.10)  # implausibly wide — gap > 10 % of frame step
     min_hw = max(2, int(pstep * 0.002))
     soft_floor = max(min_hw * 2, int(pstep * 0.004))
-    drop_frac = 0.15
-    min_range = 0.10  # plateau-vs-content contrast floor; below this we can't
-                       # tell plateau from noise → fall back to soft_floor
+    min_range = 0.06  # plateau-vs-content contrast floor; below this we can't
+                      # tell plateau from noise → fall back to soft_floor
 
     gap_edges = []
     prev = 0
@@ -632,14 +677,27 @@ def gap_edges_from_boundaries(arr, boundaries, expected_frames, size, mode="vall
             plateau_val = float(np.max(local_region))
             content_ref = sub_low
             range_ = max(plateau_val - content_ref, 1e-3)
+        else:
+            plateau_val = float(np.min(local_region))
+            content_ref = sub_high
+            range_ = max(content_ref - plateau_val, 1e-3)
+
+        # Adaptive drop fraction: strong plateaus can afford to walk further
+        # into the transition; mushy low-contrast gaps must bail out earlier
+        # or the walk bleeds into frame content.
+        if range_ >= 0.30:
+            drop_frac = 0.10
+        elif range_ >= 0.18:
+            drop_frac = 0.15
+        else:
+            drop_frac = 0.22
+
+        if polarity == "peak":
             out_threshold = plateau_val - range_ * drop_frac
 
             def in_plateau(v):  # type: ignore
                 return v >= out_threshold
         else:
-            plateau_val = float(np.min(local_region))
-            content_ref = sub_high
-            range_ = max(content_ref - plateau_val, 1e-3)
             out_threshold = plateau_val + range_ * drop_frac
 
             def in_plateau(v):  # type: ignore
@@ -713,6 +771,184 @@ def gap_edges_from_boundaries(arr, boundaries, expected_frames, size, mode="vall
         le, re = gap_edges[-1]
         gap_edges[-1] = (min(le, size - 2), size - 1)
     return gap_edges
+
+
+def _refine_boundary_pairs(proj, gap_edges, expected_frames, size, mode):
+    """Jointly re-fit each gap's (le, re) under a combined objective.
+
+    Runs after ``gap_edges_from_boundaries`` (P1-1).  The naive plateau-walk
+    treats every gap independently, so a local artefact (dark stain inside
+    the plateau, bright leak past it) silently shifts one edge and the
+    resulting frame-width outlier is never questioned.  Following the
+    jannem-filmcrop ``find_sqr_minima`` idea, each edge is re-searched in a
+    local window and scored with
+
+        cost = |Δle| + |Δre|                       (edge displacement)
+             + λ · Σ max(0, |w_frame − median| − tol)   (width-consistency
+                                                          penalty)
+
+    where ``w_frame`` are the two frame widths adjacent to the moved edge
+    (only interior frames are penalised — first/last frames are dominated by
+    scan edges).  Frame-width consistency is therefore *inside* the objective
+    instead of a post-hoc fixup.  ``tol`` (≈0.6 % of the median frame width)
+    is a deadzone so sub-pixel noise jitter never moves a clean edge, and a
+    candidate is accepted only when it strictly lowers the cost, which keeps
+    clean strips untouched (sentinel: ≤2 px drift).  The search runs on the
+    plateau-walk output, i.e. *after* the adaptive ``drop_frac`` of P0-1, so
+    the two do not conflict.
+
+    ``mode`` is accepted for interface symmetry with the caller; the
+    objective is signal-agnostic (displacement + width penalty only), so
+    polarity does not matter here.  Monotonicity and ``le < re`` are enforced
+    against already-refined previous gaps and the original next gap.
+    """
+    n_gaps = len(gap_edges)
+    if n_gaps == 0 or expected_frames < 3:
+        return list(gap_edges)
+
+    n_frames = expected_frames
+    pstep = size / expected_frames
+    window = max(24, int(pstep * 0.03))
+    lam = 2.0
+
+    bounds = [0]
+    for le, re in gap_edges:
+        bounds.extend([le, re])
+    bounds.append(size)
+    widths = [bounds[i + 1] - bounds[i] for i in range(0, len(bounds) - 1, 2)]
+    interior = widths[1:-1] if len(widths) >= 4 else widths
+    med = float(np.median(interior)) if interior else 0.0
+    if med <= 0:
+        return list(gap_edges)
+    tol = max(3.0, 0.006 * med)
+
+    def pen(w):
+        return max(0.0, abs(w - med) - tol)
+
+    refined = []
+    for k, (le, re) in enumerate(gap_edges):
+        prev_re_base = bounds[2 * k]
+        next_le_base = bounds[2 * k + 3]
+        prev_re_refined = refined[-1][1] if refined else 0
+        # Frame k (left of the gap) / frame k+1 (right of the gap);
+        # penalise only interior frames.
+        pen_left = 1 <= k <= n_frames - 2
+        pen_right = 1 <= k + 1 <= n_frames - 2
+
+        best = (le, re)
+        best_cost = (
+            lam * (pen(le - prev_re_base) if pen_left else 0.0)
+            + lam * (pen(next_le_base - re) if pen_right else 0.0)
+        )
+        lo_le = max(le - window, prev_re_refined + 1)
+        hi_re = min(re + window, next_le_base - 1)
+        for cle in range(lo_le, le + window + 1):
+            dl = abs(cle - le)
+            wl = lam * pen(cle - prev_re_base) if pen_left else 0.0
+            base_l = dl + wl
+            if base_l >= best_cost:
+                continue
+            for cre in range(max(re - window, cle + 1), hi_re + 1):
+                cost = base_l + abs(cre - re)
+                if pen_right:
+                    cost += lam * pen(next_le_base - cre)
+                if cost < best_cost - 1e-9:
+                    best_cost = cost
+                    best = (cle, cre)
+        refined.append(best)
+
+    return refined
+
+
+def _suppress_bright_scan_bands(arr):
+    """Mask localised super-bright bands (light leaks) before the contrast
+    stretch (P1-6, Hackaday-style brightest-band suppression).
+
+    A light-leak or overexposed dust band can be *brighter than the gap
+    plateau* itself; the plateau walk then treats the leak as plateau
+    extension and stretches the gap edge into frame content.  Detection must
+    happen on the **pre-stretch** data: the 1 %/99 % percentile stretch
+    compresses the leak-vs-plateau excess (e.g. 245 vs 230 DN becomes
+    ~0.01 in projection space), making post-load separation unreliable.
+
+    Strategy: along the long (scan) axis,
+    1. plateau reference = median of the top-decile columns — that population
+       is dominated by the periodic gap plateaus (a leak band is a small
+       minority), so it tracks the physical film-base level;
+    2. flag columns exceeding ``plateau_ref + max(0.03, 6·MAD)`` — genuine
+       gap plateaus sit at the reference plus grain noise and are never
+       flagged, so normal gaps are untouched;
+    3. replace flagged pixels with the rolling *median* (≈frame-content
+       level, window ≈ scan/15), so the masked leak reads as content and the
+       plateau walk stops at the true gap boundary;
+    4. never touch the first/last 5 % of the scan axis — bright scanner-edge
+       borders there are ``_detect_scan_edge``'s job.
+
+    Operates on the grayscale-reduced array before uint8 conversion, so the
+    8-bit / 16-bit TIFF / DNG paths are handled identically; in the P0-6
+    channel-mode flow it runs after ``_grayscale_2d`` with the caller's
+    ``channel_mode``, so the mask always matches the array being stretched.
+    Returns the input unchanged (same dtype) when nothing is flagged.
+    """
+    if arr.ndim != 2 or arr.size == 0:
+        return arr
+    h, w = arr.shape
+    is_horizontal = w >= h
+    work = arr.astype(np.float32)
+    max_val = float(work.max())
+    if max_val <= 0:
+        return arr
+    proj = work.mean(axis=0) if is_horizontal else work.mean(axis=1)
+    proj01 = proj / max_val
+    n = len(proj01)
+    if n < 64:
+        return arr
+
+    # Plateau reference: the top decile of the scan projection is dominated
+    # by the periodic gap plateaus (a leak band is a small minority even
+    # within the bright population).  A plain "above the global median"
+    # split is unusable here: dark surround rows pull every film column's
+    # mean down, so half of the *content* columns land above the median.
+    gap_ref = float(np.quantile(proj01, 0.90))
+    tail = proj01[proj01 >= gap_ref]
+    if tail.size < 8:
+        return arr
+    plateau_ref = float(np.median(tail))
+    mad = float(np.median(np.abs(tail - plateau_ref)))
+    margin = max(0.03, 6.0 * mad)
+    mask = proj01 > plateau_ref + margin
+    guard = int(n * 0.05)
+    mask[:guard] = False
+    mask[n - guard:] = False
+    # Safety gate: a light leak is a *localised* narrow band.  If the flagged
+    # population exceeds ~1 % of the scan axis the "excess brightness" is a
+    # global property of the scan (uneven illumination, bright scenes, an
+    # unreliable plateau reference), not a defect — skip masking entirely
+    # rather than corrupt legitimate pixels.  Observed on real 135 scans,
+    # where bright frame-content rows/columns can sit above the global
+    # plateau reference.
+    if not mask.any() or mask.sum() > max(4, int(n * 0.01)):
+        return arr
+
+    ksize = max(31, n // 15)
+    if ksize % 2 == 0:
+        ksize += 1
+    half = ksize // 2
+    padded = np.pad(proj, half, mode="edge")
+    windows = np.lib.stride_tricks.sliding_window_view(padded, ksize)
+    fill = np.quantile(windows, 0.50, axis=1)
+
+    if arr.dtype == np.uint8:
+        out = arr.copy()
+        vals = np.clip(fill[mask], 0, 255).astype(np.uint8)
+    else:
+        out = work
+        vals = fill[mask].astype(np.float32)
+    if is_horizontal:
+        out[:, mask] = vals[np.newaxis, :]
+    else:
+        out[mask, :] = vals[:, np.newaxis]
+    return out
 
 
 def _find_margin_threshold(proj_slice, size, mode):
@@ -1106,11 +1342,14 @@ _ZERO_MARGIN_SIGMA = 3.0
 # transition gradient drops to a small fraction of its local peak.
 # The initial plateau-walk (drop_frac=0.15) places edges early in the
 # transition, leaving most of the gradient zone inside frames.
+# Walk distance and shift cap scale with the frame pitch (derived from the
+# scan-projection length and gap count) so the refinement reaches the end of
+# the transition zone at any scan resolution:
+#   walk_max  = clamp(int(pitch * 0.05), 30, 400)
+#   shift_cap = clamp(int(pitch * 0.04), 25, 300)
 _GAP_REFINE_HYSTERESIS = 3
-_GAP_REFINE_WALK_MAX = 60          # px — search window around each edge
 _GAP_REFINE_GRAD_FRAC = 0.15       # threshold = peak_grad * 0.15
 _GAP_REFINE_MIN_PEAK = 0.002       # absolute gradient floor — skip flat edges
-_GAP_REFINE_MAX_SHIFT = 50         # hard cap on how far an edge may move
 
 
 def _tighten_zero_margin(arr, is_horizontal, long_edges, cross_size):
@@ -1243,8 +1482,11 @@ def _refine_gap_edges_to_plateau(arr, is_horizontal, gap_edges, long_edges,
     smooth_k = np.ones(5) / 5.0
     grad = np.convolve(grad, smooth_k, mode="same")
 
-    walk_max = _GAP_REFINE_WALK_MAX
-    shift_cap = _GAP_REFINE_MAX_SHIFT
+    # Scale walk window and shift cap with the frame pitch so wide
+    # high-resolution transitions are reachable.
+    pitch = n / (len(gap_edges) + 1)
+    walk_max = max(30, min(400, int(pitch * 0.05)))
+    shift_cap = max(25, min(300, int(pitch * 0.04)))
     hysteresis = _GAP_REFINE_HYSTERESIS
     grad_frac = _GAP_REFINE_GRAD_FRAC
     min_peak = _GAP_REFINE_MIN_PEAK
@@ -1333,11 +1575,23 @@ def _frame_confidence(frame, aspect_ratio, is_horizontal, gap_shape_score, near_
     return 0.5 * aspect_score + 0.25 * gap_norm + 0.25 * edge_score
 
 
-def _detect_scan_edge(proj, mode="peak", expected_frames=6, from_end=False):
-    """Detect scan-edge / sprocket-area before first or after last frame.
+def _detect_scan_edge(
+    proj,
+    mode="peak",
+    expected_frames=6,
+    from_end=False,
+    max_border_ratio: float = 0.05,
+):
+    """Detect scan-edge / leader/trailer before first or after last frame.
 
     Uses gradient-based detection for sharp flat borders, with a brightness-
     percentile fallback for gradual vignetting at the film edge.
+
+    ``max_border_ratio`` caps how much of the scan a detected border may
+    span (default 5 %, matching the 135 sprocket-strip callers whose
+    "borders" are narrow scanner edges).  The 120 pipeline passes a larger
+    ratio because a roll scan can carry a physically long bright leader or
+    trailer; the default keeps the 135 behaviour bit-for-bit identical.
     """
     scan_size = len(proj)
     pstep = scan_size / expected_frames
@@ -1358,8 +1612,8 @@ def _detect_scan_edge(proj, mode="peak", expected_frames=6, from_end=False):
     noise_floor = float(np.percentile(grad, 50))
     threshold = max(noise_floor * 1.5, 0.002)
 
-    # Maximum reasonable border width (5% of scan size)
-    max_border = max(5, int(scan_size * 0.05))
+    # Maximum reasonable border width
+    max_border = max(5, int(scan_size * max_border_ratio))
 
     def _has_significant_gradient(idx):
         """Require at least 2 neighbouring points above threshold (denoising)."""
@@ -1519,6 +1773,10 @@ def _validate_gap_shape(proj, boundaries, mode="peak", check_radius=40):
     """
     if len(boundaries) < 3:
         return 0.0
+    # Frame pitch derived from the projection; content windows sit at
+    # mid-frame (≈0.35p–0.55p away from each gap centre) so they sample true
+    # frame interior regardless of scan resolution or gap width.
+    pitch = len(proj) / (len(boundaries) - 1)
     scores = []
     for b in boundaries[1:-1]:
         # Centre: small window around the boundary (the gap itself)
@@ -1527,10 +1785,13 @@ def _validate_gap_shape(proj, boundaries, mode="peak", check_radius=40):
             continue
         centre_mean = float(np.mean(centre))
 
-        # Frame content: windows well away from the gap so they are
-        # guaranteed to be frame interior, not gap edge.
-        left_region = proj[max(0, b - 200):max(0, b - 50)]
-        right_region = proj[min(len(proj), b + 50):min(len(proj), b + 200)]
+        # Frame content: mid-frame windows, clipped to the projection.
+        left_lo = max(0, int(round(b - 0.55 * pitch)))
+        left_hi = max(left_lo, min(len(proj), int(round(b - 0.35 * pitch))))
+        right_lo = max(0, min(len(proj), int(round(b + 0.35 * pitch))))
+        right_hi = max(right_lo, min(len(proj), int(round(b + 0.55 * pitch))))
+        left_region = proj[left_lo:left_hi]
+        right_region = proj[right_lo:right_hi]
 
         frame_means = []
         if len(left_region) > 0:
@@ -1554,21 +1815,22 @@ def _analyze_single_config(smoothed, scan_size, expected_frames, cleanup_scale):
     # Valley path
     valley_peaks = _find_local_peaks(smoothed, "valley")
     valley_bounds_raw = find_boundaries(smoothed, expected_frames, scan_size, "valley")
-    valley_bounds = refine_boundaries(
-        _enforce_boundary_consistency(valley_bounds_raw, valley_peaks, scan_size, expected_frames),
-        smoothed, expected_frames, scan_size,
+    valley_bounds = _enforce_boundary_consistency(
+        valley_bounds_raw, valley_peaks, scan_size, expected_frames
     )
     valley_edges = gap_edges_from_boundaries(smoothed, valley_bounds, expected_frames, scan_size, "valley", cleanup_scale)
+    # P1-1: joint pairwise re-fit (displacement + frame-width consistency).
+    valley_edges = _refine_boundary_pairs(smoothed, valley_edges, expected_frames, scan_size, "valley")
     valley_variance = evaluate_uniformity([0] + [e for pair in valley_edges for e in pair] + [scan_size])
 
     # Peak path
     peak_peaks = _find_local_peaks(smoothed, "peak")
     peak_bounds_raw = find_boundaries(smoothed, expected_frames, scan_size, "peak")
-    peak_bounds = refine_boundaries(
-        _enforce_boundary_consistency(peak_bounds_raw, peak_peaks, scan_size, expected_frames),
-        smoothed, expected_frames, scan_size,
+    peak_bounds = _enforce_boundary_consistency(
+        peak_bounds_raw, peak_peaks, scan_size, expected_frames
     )
     peak_edges = gap_edges_from_boundaries(smoothed, peak_bounds, expected_frames, scan_size, "peak", cleanup_scale)
+    peak_edges = _refine_boundary_pairs(smoothed, peak_edges, expected_frames, scan_size, "peak")
     peak_variance = evaluate_uniformity([0] + [e for pair in peak_edges for e in pair] + [scan_size])
 
     return valley_edges, valley_variance, peak_edges, peak_variance
@@ -1642,15 +1904,29 @@ def _gap_quality_score(proj, gap_edges, mode="peak"):
     """
     if not gap_edges:
         return 0.0
+    # Frame pitch derived from the projection; reference content is sampled
+    # at mid-frame (≈0.35p–0.55p beyond each gap edge) so bright halos or
+    # light bleed ringing a gap cannot masquerade as frame content.
+    pitch = len(proj) / (len(gap_edges) + 1)
     scores = []
     for le, re in gap_edges:
         if re <= le:
             scores.append(-1.0)
             continue
         gap_mean = float(np.mean(proj[le:re]))
-        left_mean = float(np.mean(proj[max(0, le - 200):le]))
-        right_mean = float(np.mean(proj[re:min(len(proj), re + 200)]))
-        frame_mean = (left_mean + right_mean) / 2.0
+        left_lo = max(0, int(round(le - 0.55 * pitch)))
+        left_hi = max(left_lo, int(round(le - 0.35 * pitch)))
+        right_lo = min(len(proj), int(round(re + 0.35 * pitch)))
+        right_hi = max(right_lo, min(len(proj), int(round(re + 0.55 * pitch))))
+        frame_means = []
+        if left_hi > left_lo:
+            frame_means.append(float(np.mean(proj[left_lo:left_hi])))
+        if right_hi > right_lo:
+            frame_means.append(float(np.mean(proj[right_lo:right_hi])))
+        if not frame_means:
+            scores.append(0.0)
+            continue
+        frame_mean = float(np.mean(frame_means))
         if frame_mean <= 0:
             scores.append(0.0)
             continue
@@ -1661,11 +1937,19 @@ def _gap_quality_score(proj, gap_edges, mode="peak"):
     return float(np.mean(scores)) if scores else 0.0
 
 
-def _auto_detect_frames(smoothed, scan_size, cleanup_scale, max_frames=8):
-    """Auto-detect best frame count (2..max_frames)."""
+def _auto_detect_frames(smoothed, scan_size, cleanup_scale, max_frames=12):
+    """Auto-detect best frame count (2..max_frames).
+
+    Returns ``(best_frames, best_result, failed)``.  ``failed`` is True when
+    no configuration is trustworthy (runaway score, no result, or the winning
+    configuration's mean gap quality is non-positive), in which case the
+    caller must surface an explicit review fuse instead of silently falling
+    back to a default frame count.
+    """
     best_frames = 6
     best_score = float("inf")
     best_result = None
+    best_mean_quality = 0.0
     for ef in range(2, max_frames + 1):
         ve, vv, pe, pv = _analyze_single_config(smoothed, scan_size, ef, cleanup_scale)
         # Prefer the mode whose gap shape better matches the data
@@ -1716,11 +2000,17 @@ def _auto_detect_frames(smoothed, scan_size, cleanup_scale, max_frames=8):
             best_score = score
             best_frames = ef
             best_result = (ve, vv, pe, pv)
+            best_mean_quality = mean_quality
+    failed = (
+        best_score > 1e8
+        or best_result is None
+        or best_mean_quality <= 0
+    )
     if best_score > 1e8 or best_result is None:
         best_frames = 6
     if best_result is None:
         best_result = _analyze_single_config(smoothed, scan_size, 6, cleanup_scale)
-    return best_frames, best_result
+    return best_frames, best_result, failed
 
 
 # ------------------------------------------------------------------
@@ -1735,9 +2025,73 @@ def _should_use_120(
     height: int,
     expected_frames: int,
     film_format: Optional[str],
+    signal: Optional[dict] = None,
 ):
     """Compatibility name for the canonical medium-format route policy."""
-    return should_use_medium_format(width, height, expected_frames, film_format)
+    return should_use_medium_format(width, height, expected_frames, film_format, signal=signal)
+
+
+def _probe_routing_signal(
+    arr: np.ndarray,
+    is_horizontal: bool,
+) -> Optional[dict]:
+    """Lightweight projection probe for P1-5 signal routing.
+
+    Runs the shared auto frame-count detection on the mean scan-axis
+    projection and packages geometry / gap-quality features:
+
+      * ``estimated_frames`` / ``gap_quality`` — detection trust;
+      * ``pitch`` — scan_size / estimated_frames;
+      * ``cross_span`` — detected film cross-axis span;
+      * ``median_gap`` / ``gap_to_pitch`` — gap structure;
+      * ``implied_frame_ratio`` — pitch / cross_span, the frame-geometry
+        cue that distinguishes a 120 registry ratio from 135's 3:2.
+
+    Returns None when the probe is untrustworthy (auto-detect failed, no
+    usable gap polarity, or the gap signal is weak) — the caller must then
+    keep the legacy geometric routing conclusion.
+
+    The probe reuses ``_detect_120_gaps`` (gradient-projection stage 1 +
+    double-peak stage 2) rather than the sprocket-oriented 135 auto-detect:
+    the 135 scorer is tuned for wide 135 gaps and miscounts the narrow
+    sprocket-free gaps that dominate both misroute cases, while the 120
+    scorer measures exactly the pitch/regularity features the router needs.
+    """
+    h, w = arr.shape
+    scan_size = w if is_horizontal else h
+    if scan_size < 100 or min(w, h) < 8:
+        return None
+    try:
+        edges, (near, far), best_n, bright_proj, _fc, _lc = _detect_120_gaps(
+            arr, is_horizontal, expected_frames_hint=None, film_format=None
+        )
+    except Exception:
+        return None
+    if best_n < 2 or len(edges) != best_n - 1 or not edges:
+        return None
+    gap_quality = max(
+        _gap_quality_score(bright_proj, edges, "peak"),
+        _gap_quality_score(bright_proj, edges, "valley"),
+    )
+    if gap_quality <= 0.08:
+        # Weak / mushy gap signal — not evidence for either pipeline.
+        return None
+
+    cross_span = far - near
+    if cross_span < 8:
+        return None
+    pitch = scan_size / best_n
+    gap_widths = [re - le for le, re in edges if re > le]
+    median_gap = float(np.median(gap_widths)) if gap_widths else 0.0
+    return {
+        "estimated_frames": int(best_n),
+        "gap_quality": round(float(gap_quality), 4),
+        "pitch": float(pitch),
+        "cross_span": int(cross_span),
+        "median_gap": median_gap,
+        "gap_to_pitch": round(median_gap / pitch, 4) if pitch > 0 else 0.0,
+        "implied_frame_ratio": float(pitch) / float(cross_span),
+    }
 
 
 def _detect_120_film_region(arr: np.ndarray, is_horizontal: bool):
@@ -1842,16 +2196,173 @@ def _refine_120_gap_edges_multiband(
     return refined
 
 
+def _refine_135_gap_edges_multiband(
+    arr: np.ndarray,
+    is_horizontal: bool,
+    gap_edges,
+    pitch: float,
+    film_region,
+):
+    """Three-band median consensus for the 135 pipeline (P1-2).
+
+    Generalises the 120 three-band idea: ``_analyze_single_config`` only sees
+    a 1D projection, so a single-band artefact (a scratch, hair or stain that
+    exists in just one cross-axis band) can drag the edge found by the
+    full-height projection.  Here each gap edge is re-located independently
+    in three cross-axis bands of the film strip and combined by median, so
+    the polluted band is outvoted by the two clean bands.
+
+    Per-band edge semantics deliberately mirror ``_refine_gap_edges_to_plateau``
+    (gradient peak → walk outward until the gradient drops to
+    ``_GAP_REFINE_GRAD_FRAC`` of the peak with hysteresis), NOT the raw
+    gradient-argmax used by the 120 version: the 135 baseline edges are
+    anchored at the *end* of the transition zone, and on real scans with wide
+    transitions the argmax lands systematically ~15–20 px earlier, which would
+    regress the 135 truth fixtures.  Median-of-tails stays within a few px of
+    the full-band result on clean strips and only bites when one band
+    disagrees.
+
+    ``film_region`` is the cross-axis band to split into thirds; the caller
+    passes the detected 135 long edges (available at that point in
+    ``analyze_image`` and more faithful than the full height).  Degenerate
+    regions or bands keep the input edge unchanged.
+    """
+    if not gap_edges or pitch <= 0:
+        return gap_edges
+
+    scan_size = arr.shape[1] if is_horizontal else arr.shape[0]
+    near, far = film_region
+    if far - near < 3:
+        return gap_edges
+
+    band_bounds = np.linspace(near, far, 4, dtype=int)
+    # Window around the *current* edge (not the gap centre): the input edges
+    # are already plateau-refined, so only a local re-vote is wanted.  The
+    # window is outward-biased: a plateau artefact drags the naive edge
+    # *inward*, so the true edge lies outward of the input.  The inward side
+    # gets only a small guard — a symmetric wide window can capture the gap's
+    # *opposite* edge gradient (observed on real scans when search_half
+    # exceeds the gap half-width) and jump the vote across the whole gap.
+    search_half = max(30, int(pitch * 0.05))
+    in_guard = max(8, int(pitch * 0.005))
+    walk_max = max(30, min(400, int(pitch * 0.05)))
+    max_move = max(25, min(300, int(pitch * 0.04)))
+    min_width = max(6, int(pitch * 0.004))
+    max_width = max(min_width + 1, int(pitch * 0.14))
+    # Acceptance guards: the bands must agree with each other (a single-band
+    # artefact scatters the votes; frame-texture gradients on real scans can
+    # win the argmax in two bands ~200+ px away, which must be rejected), and
+    # the consensus must disagree with the input by more than a deadzone —
+    # per-band tail-walks have a small systematic bias vs the full-band walk
+    # on wide real transitions, and the 135 input edges are already
+    # truth-anchored, so sub-deadzone "corrections" are pure regression.
+    spread_limit = max(8, int(pitch * 0.003))
+    deadzone = max(8, int(pitch * 0.002))
+    grad_frac = _GAP_REFINE_GRAD_FRAC
+    hysteresis = _GAP_REFINE_HYSTERESIS
+    min_peak = _GAP_REFINE_MIN_PEAK
+    smooth_k = np.ones(5) / 5.0
+
+    band_grads = []
+    for b in range(3):
+        bn, bf = int(band_bounds[b]), int(band_bounds[b + 1])
+        if bf <= bn:
+            band_grads.append(None)
+            continue
+        if is_horizontal:
+            proj = np.mean(arr[bn:bf, :].astype(np.float32), axis=0) / 255.0
+        else:
+            proj = np.mean(arr[:, bn:bf].astype(np.float32), axis=1) / 255.0
+        grad = np.zeros_like(proj)
+        grad[1:-1] = np.abs(proj[2:] - proj[:-2]) / 2.0
+        if len(proj) > 1:
+            grad[0] = abs(proj[1] - proj[0])
+            grad[-1] = abs(proj[-1] - proj[-2])
+        band_grads.append(np.convolve(grad, smooth_k, mode="same"))
+
+    def _band_edge(grad, edge, direction):
+        """Tail-walk one edge in one band; None when unsupported."""
+        if grad is None:
+            return None
+        n = len(grad)
+        if direction < 0:
+            s0 = max(0, edge - search_half)
+            s1 = min(n, edge + in_guard)
+        else:
+            s0 = max(0, edge - in_guard)
+            s1 = min(n, edge + search_half)
+        if s1 <= s0:
+            return None
+        peak_rel = int(np.argmax(grad[s0:s1]))
+        peak_idx = s0 + peak_rel
+        peak_val = float(grad[peak_idx])
+        if peak_val < min_peak:
+            return None
+        threshold = peak_val * grad_frac
+        streak = 0
+        if direction < 0:
+            rng = range(peak_idx - 1, max(-1, peak_idx - 1 - walk_max), -1)
+        else:
+            rng = range(peak_idx + 1, min(n, peak_idx + 1 + walk_max))
+        for idx in rng:
+            if grad[idx] <= threshold:
+                streak += 1
+                if streak >= hysteresis:
+                    candidate = idx + (streak - 1) if direction < 0 else idx - (streak - 1)
+                    if abs(candidate - edge) <= max_move:
+                        return int(candidate)
+                    return None
+            else:
+                streak = 0
+        return None
+
+    def _consensus(votes, edge):
+        """Median of per-band votes, accepted only on consistent,
+        meaningful disagreement with the input edge."""
+        if len(votes) < 2:
+            return edge
+        if max(votes) - min(votes) > spread_limit:
+            return edge
+        med = int(np.median(votes))
+        if abs(med - edge) <= deadzone:
+            return edge
+        return med
+
+    refined = []
+    for le, re in gap_edges:
+        if re <= le:
+            refined.append((le, re))
+            continue
+        left_votes = [v for v in (_band_edge(g, le, -1) for g in band_grads) if v is not None]
+        right_votes = [v for v in (_band_edge(g, re, +1) for g in band_grads) if v is not None]
+        new_le = _consensus(left_votes, le)
+        new_re = _consensus(right_votes, re)
+        width = new_re - new_le
+        if new_le < new_re and min_width <= width <= max_width:
+            if refined:
+                new_le = max(new_le, refined[-1][1] + 1)
+                new_re = max(new_re, new_le + 1)
+            refined.append((int(new_le), int(new_re)))
+        else:
+            refined.append((le, re))
+    return refined
+
+
 def _detect_120_gaps(
     arr: np.ndarray,
     is_horizontal: bool,
     expected_frames_hint: Optional[int] = None,
+    film_format: Optional[str] = None,
 ):
     """Detect frame gaps for 120 film using gradient projection + regularity.
 
     Two-stage approach:
-    1. Use the classic pitch-window search to determine the best frame count.
-    2. Refine gap positions for that frame count with a multi-candidate
+    1. Clip the scan axis to the real frame content (P2-3): a bright
+       uniform leader/trailer is indistinguishable from an extra frame at
+       the projection level, so frame-count enumeration must run inside the
+       content extent, not the whole scan.
+    2. Use the classic pitch-window search to determine the best frame count.
+    3. Refine gap positions for that frame count with a multi-candidate
        combinatorial search that strongly prioritises frame-height regularity.
     """
     h, w = arr.shape
@@ -1865,11 +2376,47 @@ def _detect_120_gaps(
         diff = np.abs(film[:, 1:].astype(np.float32) - film[:, :-1].astype(np.float32))
         grad_proj = np.mean(diff, axis=0)
         grad_proj = np.pad(grad_proj, (0, 1), mode="edge")
+        bright = np.mean(arr[near:far, :].astype(np.float32), axis=0)
     else:
         film = arr[:, near:far]
         diff = np.abs(film[1:, :].astype(np.float32) - film[:-1, :].astype(np.float32))
         grad_proj = np.mean(diff, axis=1)
         grad_proj = np.pad(grad_proj, (0, 1), mode="edge")
+        bright = np.mean(arr[:, near:far].astype(np.float32), axis=1)
+
+    # ------------------------------------------------------------------
+    # P2-3: leader/trailer exclusion (shared 135 scan-edge detector,
+    # generalised with a wider border allowance — a 120 roll can carry a
+    # physically long bright leader/trailer).  Cuts narrower than
+    # ~2.5 % of the scan are rejected: on real whole-film scans the
+    # detector otherwise "finds" the thin film-base margin at the scanner
+    # surround (measured at 37–111 px on the truth-reviewed fixtures,
+    # where the reviewed frame 1 legitimately starts at scan 0), and
+    # cropping there would eat real film.  A genuine leader is a large
+    # uniform band (test fixture: 14–17 % of the scan).
+    # ------------------------------------------------------------------
+    bright_norm = bright / 255.0
+    first_cut = _detect_scan_edge(
+        bright_norm, mode="peak", expected_frames=1,
+        from_end=False, max_border_ratio=0.45,
+    )
+    last_cut = _detect_scan_edge(
+        bright_norm, mode="peak", expected_frames=1,
+        from_end=True, max_border_ratio=0.45,
+    )
+    min_cut_width = max(100, int(scan_size * 0.025))
+    if first_cut is None or first_cut < min_cut_width:
+        first_cut = 0
+    if last_cut is None or scan_size - last_cut < min_cut_width:
+        last_cut = scan_size
+    if last_cut - first_cut < max(200, int(scan_size * 0.15)):
+        # Degenerate crop (bogus or overlapping cuts) — keep the full scan.
+        first_cut, last_cut = 0, scan_size
+
+    if first_cut or last_cut != scan_size:
+        grad_proj = grad_proj[first_cut:last_cut]
+        bright = bright[first_cut:last_cut]
+        scan_size = last_cut - first_cut
 
     # Coarse smooth for stage-1 frame-count selection (suppresses noise)
     k = max(11, scan_size // 100)
@@ -1879,8 +2426,11 @@ def _detect_120_gaps(
     padded = np.pad(grad_proj, (k // 2, k // 2), mode="edge")
     smooth = np.convolve(padded, kernel, mode="valid")
 
-    # Fine smooth for stage-2 candidate generation (keeps boundaries sharp)
-    k_fine = max(11, scan_size // 300)
+    # Fine smooth for stage-1 pair validation and stage-2 boundary
+    # detection.  A narrower kernel (scan_size//200) keeps the two edges of
+    # a 120 gap as separate peaks instead of merging them into one broad
+    # hump.  Computed before Stage 1 so the frame-count scorer can reuse it.
+    k_fine = max(11, scan_size // 200)
     if k_fine % 2 == 0:
         k_fine += 1
     kernel_fine = np.ones(k_fine) / k_fine
@@ -1890,6 +2440,7 @@ def _detect_120_gaps(
     # ------------------------------------------------------------------
     # Stage 1: frame-count selection (classic approach)
     # ------------------------------------------------------------------
+    best_valid_pairs = 0
     best_count_score = -float("inf")
     best_n = 2
     best_initial_boundaries = []
@@ -1897,29 +2448,71 @@ def _detect_120_gaps(
     if expected_frames_hint is not None and int(expected_frames_hint) >= 1:
         frame_counts = (int(expected_frames_hint),)
     else:
-        frame_counts = range(2, 7)
+        # Enumeration ceiling: the registry's frames_per_roll for an explicit
+        # 120 format, otherwise a generous default of 12.
+        spec = format_spec(film_format)
+        max_count = 12
+        if spec is not None and spec.family == "120" and spec.frames_per_roll:
+            max_count = spec.frames_per_roll
+        frame_counts = range(2, max_count + 1)
 
     for n_frames in frame_counts:
         pitch = scan_size / n_frames
         boundaries = [0]
+        anchor_strengths = []
+        valid_pairs = 0
+        max_pair_half = int(pitch * 0.045)
         for f in range(1, n_frames):
             center = int(f * pitch)
             search_r = max(5, int(pitch * 0.12))
             s0 = max(0, center - search_r)
             s1 = min(len(smooth), center + search_r)
             if s1 > s0:
-                local_peak = s0 + int(np.argmax(smooth[s0:s1]))
-                boundaries.append(local_peak)
+                window = smooth[s0:s1]
+                rel = int(np.argmax(window))
+                boundaries.append(s0 + rel)
+                anchor_strengths.append(float(window[rel]))
             else:
                 boundaries.append(center)
+                anchor_strengths.append(0.0)
+
+            # Pair validation on the fine gradient: does this pitch window
+            # actually contain a gap — two strong fine-gradient peaks with a
+            # plausible gap half-width?  Near-miss frame counts land most
+            # windows inside frame content, where the top-2 fine peaks are
+            # noise (barely above the window median) or too far apart, so
+            # the count of validated pairs separates the true frame count
+            # from close alternatives (e.g. 7 vs 10 on a 10-frame roll)
+            # much more reliably than raw anchor strength, which is nearly
+            # flat across counts because content argmaxes still find strong
+            # edges.
+            fs0 = max(0, center - search_r)
+            fs1 = min(len(smooth_fine), center + search_r)
+            local = smooth_fine[fs0:fs1]
+            fpeaks = []
+            for i in range(1, len(local) - 1):
+                if local[i] > local[i - 1] and local[i] > local[i + 1]:
+                    fpeaks.append((fs0 + i, float(local[i])))
+            fpeaks.sort(key=lambda x: x[1], reverse=True)
+            if len(fpeaks) >= 2:
+                p1, p2 = fpeaks[0][0], fpeaks[1][0]
+                left, right = min(p1, p2), max(p1, p2)
+                half = (right - left) // 2
+                med = float(np.median(local)) if len(local) else 0.0
+                if (
+                    20 <= half <= max_pair_half * 2
+                    and med > 0
+                    and fpeaks[0][1] >= 1.15 * med
+                    and fpeaks[1][1] >= 1.15 * med
+                ):
+                    valid_pairs += 1
         boundaries.append(scan_size)
 
         heights = [boundaries[i + 1] - boundaries[i] for i in range(len(boundaries) - 1)]
         if any(h <= 0 for h in heights):
             continue
 
-        boundary_scores = [smooth[min(b, len(smooth) - 1)] for b in boundaries[1:-1]]
-        avg_boundary_score = float(np.mean(boundary_scores)) if boundary_scores else 0
+        avg_boundary_score = float(np.mean(anchor_strengths)) if anchor_strengths else 0
         cv = float(np.std(heights) / np.mean(heights)) if np.mean(heights) > 0 else 1.0
 
         film_span = far - near
@@ -1947,53 +2540,28 @@ def _detect_120_gaps(
         else:
             score = avg_boundary_score * (1.0 - min(cv, 1.0)) * (1.0 - min(ratio_dist * 2, 1.0))
 
-        if score > best_count_score:
-            best_count_score = score
+        # Primary key: the number of pitch windows that actually validated
+        # as gaps; secondary key: the legacy regularity score.  When no
+        # candidate validates (e.g. extremely low-contrast scans) all
+        # first keys are 0 and the legacy score alone decides, exactly as
+        # before.
+        rank = (valid_pairs, score)
+        if rank > (best_valid_pairs, best_count_score):
+            best_valid_pairs, best_count_score = rank
             best_n = n_frames
             best_initial_boundaries = boundaries
 
     # ------------------------------------------------------------------
-    # Brightness projection (needed for stage-2 candidates and edge
-    # refinement).  Compute early so stage 2 can snap to gap centres.
+    # Brightness projection smoothing (needed for stage-2 candidates and
+    # edge refinement).  ``bright`` was computed before the P2-3 content
+    # clip, so it is already cropped to the content extent here.
     # ------------------------------------------------------------------
-    if is_horizontal:
-        bright = np.mean(arr[near:far, :].astype(np.float32), axis=0)
-    else:
-        bright = np.mean(arr[:, near:far].astype(np.float32), axis=1)
-
     k2 = max(11, scan_size // 100)
     if k2 % 2 == 0:
         k2 += 1
     kernel2 = np.ones(k2) / k2
     padded2 = np.pad(bright, (k2 // 2, k2 // 2), mode="edge")
     smooth_bright = np.convolve(padded2, kernel2, mode="valid")
-
-    # ------------------------------------------------------------------
-    # Brightness projection (used for fallback gap detection).
-    # ------------------------------------------------------------------
-    if is_horizontal:
-        bright = np.mean(arr[near:far, :].astype(np.float32), axis=0)
-    else:
-        bright = np.mean(arr[:, near:far].astype(np.float32), axis=1)
-
-    k2 = max(11, scan_size // 100)
-    if k2 % 2 == 0:
-        k2 += 1
-    kernel2 = np.ones(k2) / k2
-    padded2 = np.pad(bright, (k2 // 2, k2 // 2), mode="edge")
-    smooth_bright = np.convolve(padded2, kernel2, mode="valid")
-
-    # ------------------------------------------------------------------
-    # Fine smooth for precise boundary detection.
-    # A narrower kernel (scan_size//200) keeps the two edges of a 120
-    # gap as separate peaks instead of merging them into one broad hump.
-    # ------------------------------------------------------------------
-    k_fine = max(11, scan_size // 200)
-    if k_fine % 2 == 0:
-        k_fine += 1
-    kernel_fine = np.ones(k_fine) / k_fine
-    padded_fine = np.pad(grad_proj, (k_fine // 2, k_fine // 2), mode="edge")
-    smooth_fine = np.convolve(padded_fine, kernel_fine, mode="valid")
 
     # ------------------------------------------------------------------
     # Stage 2: direct gap-edge detection from fine gradient peaks.
@@ -2002,12 +2570,29 @@ def _detect_120_gaps(
     # expected pitch position.  This avoids the "single-centre + fixed
     # half-width" model that drifts into frame content when the centre
     # is off.
+    #
+    # Search centres reuse the Stage 1 anchors (best_initial_boundaries)
+    # when they are available: Stage 1 already snapped each gap to the
+    # strongest gradient peak inside its ±12 % pitch window, so anchoring
+    # Stage 2 on f * pitch would re-introduce the equal-spacing assumption
+    # and mis-centre the window on strips whose pitch drifts along the
+    # roll (scanner feed irregularity).  Because the anchor already
+    # localises the gap, the fine search uses a tighter ±8 % window: on
+    # low-contrast real scans a strong *scene* edge up to ~12 % of pitch
+    # away can outrank a genuine gap edge in raw gradient strength (observed
+    # on real 120 fixtures, where a content edge 0.117·pitch from the
+    # anchor buried the true gap edge at rank ~13), and no brightness
+    # plateau test separates them — only keeping it out of the candidate
+    # pool does.  ±8 % still covers the coarse-smoothing anchor bias
+    # (≤ k/2) plus the full gap width at any realistic scan resolution.
     # ------------------------------------------------------------------
     n_frames = best_n
     pitch = scan_size / n_frames
+    use_stage1_anchors = len(best_initial_boundaries) == n_frames + 1
     min_gap_half = max(20, int(pitch * 0.018))
     max_gap_half = int(pitch * 0.045)
     search_r = max(80, int(pitch * 0.12))
+    anchor_search_r = max(80, int(pitch * 0.08))
 
     def _brightness_fallback(center):
         """When gradient peaks are too weak or too close, fall back to
@@ -2062,9 +2647,14 @@ def _detect_120_gaps(
 
     gap_edges = []
     for f in range(1, n_frames):
-        center = int(f * pitch)
-        s0 = max(0, center - search_r)
-        s1 = min(len(smooth_fine), center + search_r)
+        if use_stage1_anchors:
+            center = int(best_initial_boundaries[f])
+            gap_search_r = anchor_search_r
+        else:
+            center = int(f * pitch)
+            gap_search_r = search_r
+        s0 = max(0, center - gap_search_r)
+        s1 = min(len(smooth_fine), center + gap_search_r)
         local = smooth_fine[s0:s1]
 
         peaks = []
@@ -2075,13 +2665,54 @@ def _detect_120_gaps(
 
         found = False
         if len(peaks) >= 2:
-            p1, p2 = peaks[0][0], peaks[1][0]
-            left, right = min(p1, p2), max(p1, p2)
-            half = (right - left) // 2
-            # Relaxed gate: accept anything between a minimal sliver and
-            # twice the theoretical max.  Real scans vary in resolution.
-            if 20 <= half <= max_gap_half * 2:
-                gap_edges.append((int(left), int(right)))
+            # Double-strong-peak logic over the candidate pool: the gap's
+            # physical edges are among the strongest fine-gradient peaks in
+            # the anchored window, but on real scans strong *scene* edges
+            # can outrank a genuine gap edge.  A pair is therefore only
+            # accepted when the brightness core between its peaks is a real
+            # plateau: clearly distinct from the flanks (contrast) and
+            # uniform (core std well below the contrast).  The core is
+            # inset from both peaks by the brightness-smoothing radius —
+            # the fine-gradient peaks can sit a few px off the physical
+            # edges, and sampling edge-to-edge lets the transition flanks
+            # inflate the core spread and reject genuine gaps.  Among
+            # valid pairs the strongest wins; when nothing validates the
+            # brightness fallback below takes over (it segments the plateau
+            # directly and is robust to one weak edge).
+            core_inset = k2 // 2 + 2
+            best_pair = None
+            best_strength = -1.0
+            for a in range(min(len(peaks), 8)):
+                for b in range(a + 1, min(len(peaks), 8)):
+                    p1, p2 = peaks[a][0], peaks[b][0]
+                    left, right = min(p1, p2), max(p1, p2)
+                    half = (right - left) // 2
+                    # Relaxed gate: accept anything between a minimal sliver
+                    # and twice the theoretical max.  Real scans vary in
+                    # resolution.
+                    if not (20 <= half <= max_gap_half * 2):
+                        continue
+                    if right - left <= 2 * core_inset + 4:
+                        continue
+                    core = smooth_bright[left + core_inset:right - core_inset]
+                    if len(core) < 4:
+                        continue
+                    flank_w = max(16, half)
+                    fl = smooth_bright[max(0, left - flank_w):left]
+                    fr = smooth_bright[right:min(scan_size, right + flank_w)]
+                    flanks = np.concatenate([fl, fr]) if len(fl) and len(fr) else (fl if len(fl) else fr)
+                    if len(flanks) < 4:
+                        continue
+                    contrast = abs(float(np.median(core)) - float(np.median(flanks)))
+                    core_std = float(np.std(core))
+                    if contrast < 2.0 or contrast <= 3.0 * core_std:
+                        continue
+                    strength = peaks[a][1] + peaks[b][1]
+                    if strength > best_strength:
+                        best_strength = strength
+                        best_pair = (int(left), int(right))
+            if best_pair is not None:
+                gap_edges.append(best_pair)
                 found = True
 
         if not found:
@@ -2100,7 +2731,23 @@ def _detect_120_gaps(
         (near, far),
     )
 
-    return gap_edges, (near, far), best_n
+    # Back to absolute scan coordinates (the P2-3 content clip shifted the
+    # origin by first_cut).
+    if first_cut:
+        gap_edges = [(int(le) + first_cut, int(re) + first_cut) for le, re in gap_edges]
+
+    # 0..1-normalised brightness projection of the film region over the
+    # FULL scan axis (uncropped); callers score gap quality at absolute
+    # edge positions.  ``bright_norm`` still holds the full-length values.
+    k_full = max(11, len(bright_norm) // 100)
+    if k_full % 2 == 0:
+        k_full += 1
+    padded_full = np.pad(bright_norm, (k_full // 2, k_full // 2), mode="edge")
+    bright_proj = np.convolve(
+        padded_full, np.ones(k_full) / k_full, mode="valid"
+    ).astype(np.float64)
+
+    return gap_edges, (near, far), best_n, bright_proj, first_cut, last_cut
 
 
 def analyze_image_120(
@@ -2138,12 +2785,24 @@ def analyze_image_120(
     cross_scale = scale_h if is_horizontal else scale_w
 
     # Detect on original
-    orig_edges, orig_long_edges, n_frames = _detect_120_gaps(
+    (
+        orig_edges,
+        orig_long_edges,
+        n_frames,
+        orig_bright_proj,
+        scan_first_cut,
+        scan_last_cut,
+    ) = _detect_120_gaps(
         orig_arr,
         is_horizontal,
         expected_frames_hint,
+        film_format=film_format,
     )
     orig_cross_size = orig_w if not is_horizontal else orig_h
+    orig_scan_size = orig_w if is_horizontal else orig_h
+    # P2-3: content extent in original coordinates; None means "no cut".
+    first_offset_raw = scan_first_cut if scan_first_cut > 0 else None
+    last_offset_raw = scan_last_cut if scan_last_cut < orig_scan_size else None
 
     # Auto-detect aspect ratio from geometry
     auto_aspect_raw: Optional[float] = None
@@ -2228,30 +2887,102 @@ def analyze_image_120(
         int(orig_long_edges[0] * cross_scale),
         int(orig_long_edges[1] * cross_scale),
     )
+    first_offset = (
+        int(first_offset_raw * scan_scale) if first_offset_raw is not None else 0
+    )
+    last_offset = (
+        int(last_offset_raw * scan_scale) if last_offset_raw is not None else None
+    )
 
-    # Build frames
-    frames = build_frames(chosen_edges, thumb_w, thumb_h, is_horizontal, long_edges)
+    # Build frames (P2-3: outer frames clamp to the detected content extent
+    # instead of spanning the whole scan — same first_offset/last_offset
+    # mechanism as the 135 pipeline)
+    frames = build_frames(
+        chosen_edges, thumb_w, thumb_h, is_horizontal, long_edges,
+        first_offset, last_offset,
+    )
 
     # Override relative coords with original precision
     n = len(frames) - 1
     for i, fr in enumerate(frames):
         if is_horizontal:
-            orig_left = 0 if i == 0 else orig_edges[i - 1][1]
-            orig_right = orig_w if i == n else orig_edges[i][0]
+            orig_left = first_offset_raw if (i == 0 and first_offset_raw is not None) else (
+                0 if i == 0 else orig_edges[i - 1][1]
+            )
+            orig_right = last_offset_raw if (i == n and last_offset_raw is not None) else (
+                orig_w if i == n else orig_edges[i][0]
+            )
             orig_top, orig_bottom = orig_long_edges
         else:
-            orig_top = 0 if i == 0 else orig_edges[i - 1][1]
-            orig_bottom = orig_h if i == n else orig_edges[i][0]
+            orig_top = first_offset_raw if (i == 0 and first_offset_raw is not None) else (
+                0 if i == 0 else orig_edges[i - 1][1]
+            )
+            orig_bottom = last_offset_raw if (i == n and last_offset_raw is not None) else (
+                orig_h if i == n else orig_edges[i][0]
+            )
             orig_left, orig_right = orig_long_edges
         fr["relativeTop"] = round(orig_top / orig_h, 6) if orig_h > 0 else 0.0
         fr["relativeBottom"] = round(orig_bottom / orig_h, 6) if orig_h > 0 else 1.0
         fr["relativeLeft"] = round(orig_left / orig_w, 6) if orig_w > 0 else 0.0
         fr["relativeRight"] = round(orig_right / orig_w, 6) if orig_w > 0 else 1.0
 
-    # Per-frame confidence
+    # Per-frame confidence: score gap quality from the real brightness
+    # projection (best of peak/valley polarity) instead of a constant.
+    peak_gap_quality = _gap_quality_score(orig_bright_proj, orig_edges, "peak")
+    valley_gap_quality = _gap_quality_score(orig_bright_proj, orig_edges, "valley")
+    gap_quality_score = max(peak_gap_quality, valley_gap_quality)
+
+    # P1-4: strip skew via the shared 135 estimator — the same estimator
+    # and the same five safety gates in rotation.py (never bypassed).  The
+    # polarity follows the dual-polarity gap-quality winner; with no usable
+    # polarity (both scores non-positive, e.g. a single-frame strip) fall
+    # back to "peak".
+    if valley_gap_quality > peak_gap_quality:
+        rotation_mode = "valley"
+    else:
+        rotation_mode = "peak"
+
+    # The estimator argmaxes the band projection inside each gap window;
+    # on a flat gap plateau that argmax jitters by many px between the two
+    # cross-axis bands (the plateau noise dominates a genuine sub-degree
+    # skew and trips the consistency gate).  Pre-smooth the input along the
+    # scan axis with a box kernel ≈ the median measured gap width: each gap
+    # then forms a single bump whose apex sits stably at the gap centre, so
+    # the per-band apex offsets reflect the true skew.  This only feeds the
+    # estimator — the five gates still validate its output, and frame/gap
+    # detection above is untouched.
+    rot_input = orig_arr
+    gap_widths = [re - le for le, re in orig_edges if re > le]
+    if gap_widths:
+        rot_kernel = max(15, int(round(float(np.median(gap_widths)))))
+    else:
+        rot_kernel = max(15, int(round(0.06 * (orig_w if is_horizontal else orig_h))))
+    if rot_kernel > 3:
+        if rot_kernel % 2 == 0:
+            rot_kernel += 1
+        half = rot_kernel // 2
+        work = orig_arr.astype(np.float32)
+        if is_horizontal:
+            ap = np.pad(work, ((0, 0), (half, half)), mode="edge")
+            c = np.concatenate(
+                [np.zeros_like(ap[:, :1]), np.cumsum(ap, axis=1)], axis=1
+            )
+            rot_input = ((c[:, rot_kernel:] - c[:, :-rot_kernel]) / rot_kernel).astype(np.float32)
+        else:
+            ap = np.pad(work, ((half, half), (0, 0)), mode="edge")
+            c = np.concatenate(
+                [np.zeros_like(ap[:1, :]), np.cumsum(ap, axis=0)], axis=0
+            )
+            rot_input = ((c[rot_kernel:, :] - c[:-rot_kernel, :]) / rot_kernel).astype(np.float32)
+
+    rotation_est = estimate_rotation_with_diagnostics(
+        rot_input, n_frames, orig_w, orig_h, is_horizontal, rotation_mode
+    )
+    crop_angle = round(float(rotation_est.angle), 2)
+
     for fr in frames:
         fr["confidence"] = round(
-            _frame_confidence(fr, float(aspect_ratio), is_horizontal, 0.0, near_conf, far_conf),
+            _frame_confidence(fr, float(aspect_ratio), is_horizontal, gap_quality_score, near_conf, far_conf),
             3,
         )
     needs_review = any(
@@ -2270,6 +3001,10 @@ def analyze_image_120(
         "filmFormat": film_format,
         "routeReason": route_reason,
         "expectedFramesHint": expected_frames_hint,
+        "gapQualityScore": round(float(gap_quality_score), 4),
+        "scanEdges": [scan_first_cut, scan_last_cut],
+        "rotationMode": rotation_mode,
+        "rotationEstimate": rotation_est.as_dict(),
         "longEdgeConfidence": {
             "near": round(near_conf, 3),
             "far": round(far_conf, 3),
@@ -2285,7 +3020,7 @@ def analyze_image_120(
         "sourceWidth": thumb_w,
         "sourceHeight": thumb_h,
         "frames": frames,
-        "cropAngle": 0.0,
+        "cropAngle": crop_angle,
         "needsReview": needs_review,
         "debug": debug_info,
     }
@@ -2333,18 +3068,30 @@ def analyze_image(
     """
     t0 = time.time()
 
-    arr, input_loader = _load_image_array(image_path, return_loader=True)
+    arr, input_loader = _load_image_array(image_path, return_loader=True, suppress_bright_bands=True)
     thumb_h, thumb_w = arr.shape
     is_horizontal = thumb_w >= thumb_h
 
     # ------------------------------------------------------------------
     # 120 medium-format branch (whole-roll scans, no sprocket holes)
     # ------------------------------------------------------------------
+    # P1-5: in fully automatic mode (no explicit format, no frame count),
+    # probe the projection for signal features (frame pitch vs film
+    # cross-span, gap quality) so the router can fix the two systematic
+    # misroutes of the raw strip ratio.  Any probe failure leaves
+    # signal=None and the legacy geometric conclusion untouched.
+    probe = None
+    if expected_frames <= 0 and not normalize_format_code(film_format):
+        try:
+            probe = _probe_routing_signal(arr, is_horizontal)
+        except Exception:
+            probe = None
     use_120, route_reason = _should_use_120(
         thumb_w,
         thumb_h,
         expected_frames,
         film_format,
+        signal=probe,
     )
     if use_120:
         return analyze_image_120(
@@ -2363,11 +3110,17 @@ def analyze_image(
     orig_arr = arr
     orig_h, orig_w = thumb_h, thumb_w
     orig_loader = input_loader
+    orig_path_used = image_path
 
     if original_path:
         try:
-            orig_arr, orig_loader = _load_image_array(original_path, return_loader=True)
+            # P1-6: leak masking happens inside the loader, before the
+            # percentile stretch (post-stretch the leak/plateau gap is gone).
+            orig_arr, orig_loader = _load_image_array(
+                original_path, return_loader=True, suppress_bright_bands=True
+            )
             orig_h, orig_w = orig_arr.shape
+            orig_path_used = original_path
         except Exception:
             pass
 
@@ -2387,6 +3140,33 @@ def analyze_image(
     # ------------------------------------------------------------------
     # All detection runs on orig_arr (higher resolution when available)
     # ------------------------------------------------------------------
+    def _projection_and_smoothed(a):
+        if is_horizontal:
+            proj = np.mean(a, axis=0) / 255.0
+        else:
+            proj = np.mean(a, axis=1) / 255.0
+        padded_proj = np.pad(proj, (window_size // 2, window_size // 2), mode="edge")
+        return proj, np.convolve(padded_proj, kernel, mode="valid")
+
+    # ------------------------------------------------------------------
+    # Channel-mode candidates (colour input only): the legacy luma-mean
+    # projection and a max(R, G, B) projection that preserves gaps bright
+    # in a single channel.  Both are scored with the same frame
+    # configuration; the max candidate must beat mean by >= 10 % on the
+    # final score (shape first, variance as tiebreak) to take over.
+    # ------------------------------------------------------------------
+    channel_mode = "mean"
+    orig_arr_max = None
+    if _is_color_image_path(orig_path_used):
+        try:
+            # P0-6 candidate; P1-6 masking applies here too so the mask always
+            # matches whichever channel array wins.
+            orig_arr_max = _load_image_array(
+                orig_path_used, channel_mode="max", suppress_bright_bands=True
+            )
+        except Exception:
+            orig_arr_max = None
+
     if is_horizontal:
         orig_projection = np.mean(orig_arr, axis=0) / 255.0
     else:
@@ -2398,18 +3178,83 @@ def analyze_image(
     if window_size % 2 == 0:
         window_size += 1
     kernel = np.ones(window_size) / window_size
-    padded = np.pad(orig_projection, (window_size // 2, window_size // 2), mode="edge")
-    orig_smoothed = np.convolve(padded, kernel, mode="valid")
+    _, orig_smoothed = _projection_and_smoothed(orig_arr)
 
-    auto_detected = False
-    if expected_frames <= 0:
-        auto_detected = True
-        expected_frames, auto_result = _auto_detect_frames(orig_smoothed, orig_scan_size, cleanup_scale)
-        valley_edges, valley_variance, peak_edges, peak_variance = auto_result
-    else:
-        valley_edges, valley_variance, peak_edges, peak_variance = _analyze_single_config(
-            orig_smoothed, orig_scan_size, expected_frames, cleanup_scale
+    auto_detected = expected_frames <= 0
+
+    def _channel_candidate(smoothed_proj):
+        """Evaluate one channel's projection with the shared frame config.
+
+        Returns (frames, edges4, failed, score); score follows the existing
+        shape-priority / variance-tiebreak rule, lower is better.
+        """
+        if auto_detected:
+            frames_guess, edges4, failed = _auto_detect_frames(
+                smoothed_proj, orig_scan_size, cleanup_scale
+            )
+        else:
+            frames_guess = expected_frames
+            edges4 = _analyze_single_config(
+                smoothed_proj, orig_scan_size, expected_frames, cleanup_scale
+            )
+            failed = False
+        ve, vv, pe, pv = edges4
+        peak_shape = _validate_gap_shape(
+            smoothed_proj, [0] + [(le + re) // 2 for le, re in pe] + [orig_scan_size], "peak"
         )
+        valley_shape = _validate_gap_shape(
+            smoothed_proj, [0] + [(le + re) // 2 for le, re in ve] + [orig_scan_size], "valley"
+        )
+        if peak_shape > 0 and valley_shape <= 0:
+            score = pv
+        elif valley_shape > 0 and peak_shape <= 0:
+            score = vv
+        else:
+            score = min(pv, vv)
+        if failed:
+            score = float("inf")
+        return frames_guess, edges4, failed, score
+
+    mean_frames, mean_result, mean_failed, mean_score = _channel_candidate(orig_smoothed)
+    sel_frames, sel_result, sel_failed = mean_frames, mean_result, mean_failed
+
+    if orig_arr_max is not None and orig_arr_max.shape == orig_arr.shape:
+        max_projection, max_smoothed = _projection_and_smoothed(orig_arr_max)
+        max_frames, max_result, max_failed, max_score = _channel_candidate(max_smoothed)
+        if math.isfinite(mean_score):
+            improvement = (mean_score - max_score) / max(mean_score, 1e-9)
+        else:
+            improvement = float("inf") if math.isfinite(max_score) else 0.0
+        if improvement >= 0.10:
+            channel_mode = "max"
+            orig_arr = orig_arr_max
+            orig_projection, orig_smoothed = max_projection, max_smoothed
+            sel_frames, sel_result, sel_failed = max_frames, max_result, max_failed
+
+    if auto_detected:
+        expected_frames = sel_frames
+        if sel_failed:
+            debug_info = {
+                "imageHeight": thumb_h,
+                "imageWidth": thumb_w,
+                "isHorizontal": is_horizontal,
+                "usedOriginalForLongEdge": original_path is not None,
+                "loader": orig_loader,
+                "decodedWidth": orig_w,
+                "decodedHeight": orig_h,
+                "lrWidth": lr_width,
+                "lrHeight": lr_height,
+                "channelMode": channel_mode,
+                "autoDetectFailed": True,
+            }
+            return {
+                "error": "无法可靠确定帧数：未找到与胶片间隔一致的可信配置。建议手动指定帧数或胶片格式后重试。",
+                "needsReview": True,
+                "debug": debug_info,
+            }
+        valley_edges, valley_variance, peak_edges, peak_variance = sel_result
+    else:
+        valley_edges, valley_variance, peak_edges, peak_variance = sel_result
 
     # ---- mode selection: prefer the mode whose gap shape matches the data ----
     peak_shape = _validate_gap_shape(orig_smoothed, [0] + [(le + re) // 2 for le, re in peak_edges] + [orig_scan_size], "peak")
@@ -2486,7 +3331,8 @@ def analyze_image(
     orig_prev_long_edges = orig_long_edges
     refined = _refine_long_edges(
         orig_arr, is_horizontal, orig_chosen_edges, orig_prev_long_edges,
-        aspect_ratio=aspect_ratio, search_margin=50,
+        aspect_ratio=aspect_ratio,
+        search_margin=max(25, min(150, int(orig_cross_size * 0.02))),
     )
     orig_long_edges = refined if refined else orig_prev_long_edges
 
@@ -2527,6 +3373,21 @@ def analyze_image(
     orig_chosen_edges = _refine_gap_edges_to_plateau(
         orig_arr, is_horizontal, orig_chosen_edges,
         orig_long_edges, orig_cross_size, chosen_mode
+    )
+
+    # P1-2: three-band median consensus on the 2D original.  The 1D
+    # projection pipeline cannot see that an artefact (scratch/hair/stain)
+    # exists in only one cross-axis band; re-locating each edge per band and
+    # taking the median outvotes the polluted band.  Uses the detected long
+    # edges as the cross-axis film region (they are available here and more
+    # faithful than the full height); degenerate regions fall back to the
+    # input edges unchanged inside the helper.
+    orig_chosen_edges = _refine_135_gap_edges_multiband(
+        orig_arr,
+        is_horizontal,
+        orig_chosen_edges,
+        orig_scan_size / max(expected_frames, 1),
+        orig_long_edges,
     )
 
     # Safety margin for cross-direction edges: the automatic walk often stops
@@ -2814,6 +3675,7 @@ def analyze_image(
         "longEdges": long_edges,
         "prevLongEdges": prev_long_edges,
         "mode": chosen_mode,
+        "channelMode": channel_mode,
         "valleyVariance": round(valley_variance, 2),
         "peakVariance": round(peak_variance, 2),
     }

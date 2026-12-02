@@ -59,7 +59,7 @@ finish() {
 trap finish EXIT
 trap 'exit 1' INT TERM
 verify_manifest "$SOURCE"
-[[ "${NEGATIVECUTTER_TEST_SKIP_CODESIGN:-0}" == 1 ]] || codesign --verify --deep --strict "$SOURCE/NegativeCutter"
+[[ "${NEGATIVECUTTER_TEST_SKIP_CODESIGN:-0}" == 1 ]] || codesign --verify --deep --strict "$SOURCE/NegativeCutter/NegativeCutter"
 
 self_test() {
   local root="$1" engine="$1/NegativeCutter/NegativeCutter" output
@@ -82,7 +82,7 @@ PY
 self_test "$SOURCE"
 ditto "$SOURCE" "$STAGED"
 verify_manifest "$STAGED"
-[[ "${NEGATIVECUTTER_TEST_SKIP_CODESIGN:-0}" == 1 ]] || codesign --verify --deep --strict "$STAGED/NegativeCutter"
+[[ "${NEGATIVECUTTER_TEST_SKIP_CODESIGN:-0}" == 1 ]] || codesign --verify --deep --strict "$STAGED/NegativeCutter/NegativeCutter"
 self_test "$STAGED"
 if [[ -e "$TARGET" ]]; then mv "$TARGET" "$BACKUP"; fi
 if [[ "${NEGATIVECUTTER_TEST_FAIL_SECOND_RENAME:-0}" == 1 ]]; then false; fi

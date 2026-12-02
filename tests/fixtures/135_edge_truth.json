@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "coordinateSpace": "decoded stored-pixel coordinates (full resolution, vertical strips: scan axis = y, cross axis = x); all four samples carry EXIF orientation 1",
+  "annotationMethod": "(a) point estimates from the current detector via analyze_image(path, expected_frames=6, original_path=path, aspect_ratio=3/2, film_format='35mm'); (b) independent verification: on the full-resolution grayscale projection (cross-axis mean, no contrast enhancement) the |gradient| local peak nearest to each point estimate (+/-150px window) is found, and the band is the contiguous region around that peak where the gradient stays above 15% of the peak (hysteresis 3 samples, same semantics as _GAP_REFINE_GRAD_FRAC), extended to include the point estimate itself; edges with no gradient peak >= 0.002 fall back to point estimate +/- 2px and are listed in 'notes'; (c) cross-axis long edges were measured the same way on the mean cross projection restricted to the frame span — for 135 the long edge is an aspect-ratio-window placement, so where the estimate sits past the gradient transition inside flat film base the band was extended to the estimate plus 25px of slack and flagged in 'notes'",
+  "fixtures": [
+    {
+      "fileName": "52191.tif",
+      "environmentVariable": "NEGATIVECUTTER_TEST_135_DIR",
+      "sha256": "d964a304b21ecdc957443ffcca4c7e4957d0a0188d1d499a5ecef036090c803c",
+      "width": 4764,
+      "height": 42888,
+      "orientation": 1,
+      "frameCount": 6,
+      "crossAxisEdgeBands": {
+        "near": [26, 151],
+        "far": [4641, 4719]
+      },
+      "gapEdgeBands": [
+        {"left": [6867, 6892], "right": [7142, 7174]},
+        {"left": [14039, 14063], "right": [14262, 14288]},
+        {"left": [21152, 21177], "right": [21381, 21385]},
+        {"left": [28218, 28242], "right": [28685, 28689]},
+        {"left": [35520, 35547], "right": [35792, 35830]}
+      ],
+      "notes": [
+        "gap3.right: weak gradient (<0.002) — band is point estimate +/- 2px",
+        "gap4.right: weak gradient (<0.002) — band is point estimate +/- 2px",
+        "cross.near: holder->film gradient band [26,43] peaks at 38; detector aspect-window estimate 126 sits in flat film base — band extended to estimate + 25px",
+        "cross.far: gradient band ends at 4694 with estimate at its edge — band extended to estimate + 25px"
+      ]
+    },
+    {
+      "fileName": "52194.tif",
+      "environmentVariable": "NEGATIVECUTTER_TEST_135_DIR",
+      "sha256": "f5694d412e97c59e0d3a13c5ca769a9072bc80f0b0957e2a85f0a92f143a4fd8",
+      "width": 4657,
+      "height": 42834,
+      "orientation": 1,
+      "frameCount": 6,
+      "crossAxisEdgeBands": {
+        "near": [5, 37],
+        "far": [4612, 4616]
+      },
+      "gapEdgeBands": [
+        {"left": [6728, 6778], "right": [6986, 7011]},
+        {"left": [13832, 13885], "right": [14233, 14263]},
+        {"left": [21134, 21170], "right": [21365, 21369]},
+        {"left": [28225, 28229], "right": [28718, 28744]},
+        {"left": [35592, 35633], "right": [35974, 36001]}
+      ],
+      "notes": [
+        "gap3.right: weak gradient (<0.002) — band is point estimate +/- 2px",
+        "gap4.left: weak gradient (<0.002) — band is point estimate +/- 2px",
+        "cross.far: weak gradient (<0.002) — band is point estimate +/- 2px"
+      ]
+    },
+    {
+      "fileName": "SHD4001.tif",
+      "environmentVariable": "NEGATIVECUTTER_TEST_135_DIR",
+      "sha256": "dc3ac5e4baca610f46837e0b275fb008bfc5481f89a1decf100b988057237740",
+      "width": 4704,
+      "height": 42802,
+      "orientation": 1,
+      "frameCount": 6,
+      "crossAxisEdgeBands": {
+        "near": [0, 47],
+        "far": [4645, 4691]
+      },
+      "gapEdgeBands": [
+        {"left": [6945, 6985], "right": [7225, 7273]},
+        {"left": [14101, 14149], "right": [14403, 14450]},
+        {"left": [21285, 21329], "right": [21552, 21607]},
+        {"left": [28429, 28484], "right": [28751, 28785]},
+        {"left": [35612, 35644], "right": [35888, 35972]}
+      ],
+      "notes": [
+        "cross.near: transition runs off the image edge (band lower bound clamped to 0)"
+      ]
+    },
+    {
+      "fileName": "luckyc20013.tif",
+      "environmentVariable": "NEGATIVECUTTER_TEST_135_DIR",
+      "sha256": "de7dace6f257592eedef119242b9568efa7937b6e94290597a6caca9950a770f",
+      "width": 4750,
+      "height": 42695,
+      "orientation": 1,
+      "frameCount": 6,
+      "crossAxisEdgeBands": {
+        "near": [86, 142],
+        "far": [4636, 4698]
+      },
+      "gapEdgeBands": [
+        {"left": [6857, 6909], "right": [7131, 7186]},
+        {"left": [14014, 14065], "right": [14289, 14325]},
+        {"left": [21167, 21211], "right": [21445, 21488]},
+        {"left": [28336, 28377], "right": [28620, 28657]},
+        {"left": [35498, 35531], "right": [35732, 35777]}
+      ],
+      "notes": [
+        "cross.near: film edge is a long ramp; nearest gradient peak at 92, detector aspect-window estimate 117 — band extended to estimate + 25px"
+      ]
+    }
+  ]
+}

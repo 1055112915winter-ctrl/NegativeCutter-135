@@ -13,6 +13,7 @@ __pycache__/
 *.pyc
 *.pyo
 .mypy_cache/
+.venv/
 
 # FilmCrop runtime artifacts
 *.log
@@ -33,6 +34,7 @@ README
 
 # Dev directories
 .claude/
+.codex/
 FilmCrop_Clean.lrplugin/
 docs/
 scripts/
@@ -44,6 +46,10 @@ scripts/*
 !scripts/evaluate_120_precision.py
 !scripts/sign_macos_tree.sh
 !scripts/verify_macos_artifact.sh
+!scripts/dev_env.sh
+!scripts/verify_non_computer_use.sh
+!scripts/check_dev_environment.py
+!scripts/build_developer_previews.py
 
 # Local one-off investigations (maintained docs/scripts are tracked)
 docs/detector-ab-comparison.md
@@ -72,6 +78,8 @@ NegativeCutter-135.lrplugin/tests/*
 !NegativeCutter-135.lrplugin/tests/test_process_pipeline.lua
 !NegativeCutter-135.lrplugin/tests/test_recognition_ui_contract.py
 !NegativeCutter-135.lrplugin/tests/test_recognition_progress.lua
+!NegativeCutter-135.lrplugin/tests/test_error_center.lua
+!NegativeCutter-135.lrplugin/tests/test_direction_align_fourway.lua
 NegativeCutter-135.lrplugin/scripts/
 NegativeCutter-135.lrplugin/CLAUDE.md
 NegativeCutter-135.lrplugin/debug_visualize.py

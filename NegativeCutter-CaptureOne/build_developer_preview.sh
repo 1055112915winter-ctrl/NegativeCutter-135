@@ -29,7 +29,7 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 [[ "$TARGET_ARCH" == arm64 ]] || {
-  echo "ERROR: the declared Capture One 0.1.0 baseline is arm64" >&2
+  echo "ERROR: the declared Capture One developer-preview baseline is arm64" >&2
   exit 2
 }
 for fixture in "$FIXTURE_135" "$FIXTURE_EXIF5" "$FIXTURE_EXIF7"; do

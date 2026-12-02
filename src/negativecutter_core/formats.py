@@ -7,6 +7,7 @@ from 6x9; both are 3:2 but require different detection pipelines.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Optional
 
 
 @dataclass(frozen=True)
@@ -15,16 +16,18 @@ class FilmFormat:
     family: str
     aspect_ratio: float
     label: str
+    # Frames per roll; None means the format has no fixed roll length.
+    frames_per_roll: Optional[int] = None
 
 
 FILM_FORMATS = {
-    "35mm": FilmFormat("35mm", "135", 3 / 2, "35mm / 135"),
-    "645": FilmFormat("645", "120", 4 / 3, "120 6x4.5"),
-    "6x6": FilmFormat("6x6", "120", 1.0, "120 6x6"),
-    "6x7": FilmFormat("6x7", "120", 7 / 6, "120 6x7"),
-    "6x8": FilmFormat("6x8", "120", 8 / 6, "120 6x8"),
-    "6x9": FilmFormat("6x9", "120", 3 / 2, "120 6x9"),
-    "4x5": FilmFormat("4x5", "sheet", 5 / 4, "4x5 sheet film"),
+    "35mm": FilmFormat("35mm", "135", 3 / 2, "35mm / 135", None),
+    "645": FilmFormat("645", "120", 4 / 3, "120 6x4.5", 16),
+    "6x6": FilmFormat("6x6", "120", 1.0, "120 6x6", 12),
+    "6x7": FilmFormat("6x7", "120", 7 / 6, "120 6x7", 10),
+    "6x8": FilmFormat("6x8", "120", 8 / 6, "120 6x8", 9),
+    "6x9": FilmFormat("6x9", "120", 3 / 2, "120 6x9", 8),
+    "4x5": FilmFormat("4x5", "sheet", 5 / 4, "4x5 sheet film", 1),
 }
 
 MEDIUM_FORMAT_CODES = frozenset(

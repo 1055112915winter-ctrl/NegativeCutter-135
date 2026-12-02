@@ -3,7 +3,7 @@
 [![GitHub release (latest by date)](https://img.shields.io/github/v/release/1055112915winter-ctrl/NegativeCutter-135)](https://github.com/1055112915winter-ctrl/NegativeCutter-135/releases)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-> Lightroom Classic 插件与 standalone APP，自动识别 135 和单排 120 胶片扫描中的帧边界。
+> Lightroom Classic 插件、standalone APP 与 Capture One 开发预览，自动识别 135 和单排 120 胶片扫描中的帧边界。
 
 ---
 
@@ -33,6 +33,13 @@
 > **注意**：120 仅支持单排扫描；多排/网格、110 等规格尚未支持。
 
 ## 安装
+
+### 当前开发预览
+
+`2.4.8`（Lightroom / APP）与 `0.1.1`（Capture One）提供 macOS arm64
+未公证开发预览，文件名包含 `UNNOTARIZED-DEVELOPER-PREVIEW`。
+这些包没有 Developer ID 签名或 Apple 公证，macOS 可能阻止运行；仅供测试，
+不承诺其他 Mac 上的安装体验。查看包内 `READ-ME-FIRST.txt` 或 Capture One README。
 
 ### 一键安装（推荐）
 
@@ -99,8 +106,11 @@ Lightroom (创建虚拟副本 + 应用裁剪)
 ## 开发
 
 ```bash
-# 本地开发环境
-pip install numpy pillow
+# 使用 Python 3.14 创建独立环境
+python3.14 -m venv .venv
+.venv/bin/python3 -m pip install -r requirements-dev.txt
+# Lua 测试优先使用 PATH 中的 luajit；也可显式指定 LuaJIT 5.1 动态库：
+# export NEGATIVECUTTER_LUAJIT_LIBRARY=/absolute/path/libluajit-5.1.dylib
 
 # 非 Computer Use 全部验证（确定性 + 真实素材）
 scripts/verify_non_computer_use.sh all
@@ -111,6 +121,8 @@ scripts/verify_non_computer_use.sh quick
 # 仅运行真实素材门（需要本地 test_files/ 或 FILMCROP_FIXTURE_ROOT）
 scripts/verify_non_computer_use.sh fixtures
 ```
+
+测试入口自动使用 `.venv`；也可设置 `NEGATIVECUTTER_PYTHON`。统一门禁包含 Capture One 纯 Python 测试；宿主脚本编译单独运行 `NegativeCutter-CaptureOne/run_tests.sh`。
 
 这套流程只覆盖源码、真实素材和本地静态检查，不包含 Lightroom 真实界面验收、Standalone 发布包重建或插件发布 staging。
 

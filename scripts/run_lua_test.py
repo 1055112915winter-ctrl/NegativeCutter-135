@@ -2,7 +2,10 @@
 """Run a standalone Lua test with a bundled system LuaJIT library."""
 
 import ctypes
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 
 
@@ -18,9 +21,17 @@ def main() -> int:
         print("usage: run_lua_test.py TEST.lua", file=sys.stderr)
         return 2
     script = Path(sys.argv[1]).resolve()
-    library_path = next((path for path in LIBRARIES if path.is_file()), None)
+    executable = shutil.which("luajit")
+    explicit_library = os.environ.get("NEGATIVECUTTER_LUAJIT_LIBRARY")
+    if executable and not explicit_library:
+        return subprocess.run([executable, str(script)], check=False).returncode
+    library_path = (Path(explicit_library) if explicit_library else
+                    next((path for path in LIBRARIES if path.is_file()), None))
     if library_path is None:
-        print("no supported LuaJIT library found", file=sys.stderr)
+        print("LuaJIT unavailable: put luajit on PATH or set NEGATIVECUTTER_LUAJIT_LIBRARY to a LuaJIT 5.1 library", file=sys.stderr)
+        return 1
+    if not library_path.is_file():
+        print(f"LuaJIT library missing: {library_path}", file=sys.stderr)
         return 1
 
     lib = ctypes.CDLL(str(library_path))

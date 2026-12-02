@@ -75,6 +75,10 @@ done < <(find "$ROOT" -type f -print0)
 
 (( machos > 0 )) || { echo "ERROR: artifact contains no Mach-O files: $ROOT" >&2; exit 1; }
 if (( REQUIRE_DISTRIBUTION )); then
-  codesign --verify --deep --strict "$ROOT"
+  if [[ -d "$ROOT/Contents" ]]; then
+    codesign --verify --deep --strict "$ROOT"
+  else
+    codesign --verify --deep --strict "$ROOT/NegativeCutter"
+  fi
 fi
 echo "macOS artifact gate: PASS ($machos Mach-O files, arch=$TARGET_ARCH, min-macos=$MIN_MACOS)"

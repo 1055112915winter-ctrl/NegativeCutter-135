@@ -3,7 +3,7 @@
 ## Authoritative surfaces
 
 - core source: `src/negativecutter_core/`
-- product adapters: `APP/`, `NegativeCutter-135.lrplugin/`
+- product adapters: `APP/`, `NegativeCutter-135.lrplugin/`, `NegativeCutter-CaptureOne/`
 - deterministic tests: `tests/`, plugin tracked tests, `scripts/run_*_tests.sh`
 - maintained documentation: `docs/`
 - explicit release products only: `release/*.zip`, DMG, or named deliverables
@@ -17,7 +17,7 @@
 Ignored does not mean disposable. Test fixtures and feedback evidence are
 retained until their facts are encoded in durable regression tests.
 
-## Cleanup result (2026-07-11)
+## Historical cleanup result (2026-07-11; not current inventory)
 
 - `.git`: 32MB after safely removing 54 interrupted `tmp_pack_*` files
   (14.07GiB) and running `git gc --prune=now`; `git count-objects` reports
@@ -35,3 +35,5 @@ is a separate approval boundary; do not mix it with detector changes.
 
 Never upload `marketing/`, `.claude/`, tests, feedback bundles, or local
 investigation files as GitHub Release attachments.
+
+Current local handoff: `.claude/handoff/handoff-filmcrop.md`. Root v2.4.5 hardening documents are historical. Always inspect `git worktree list` for the current checkout inventory.

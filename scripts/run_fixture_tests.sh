@@ -2,6 +2,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/scripts/dev_env.sh"
 COMMON_DIR=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)
 STORAGE_ROOT=$(CDPATH= cd -- "$COMMON_DIR/.." && pwd)
 FIXTURES=${FILMCROP_FIXTURE_ROOT:-"$STORAGE_ROOT/test_files"}
@@ -27,6 +28,8 @@ cd "$ROOT"
 python3 -m unittest \
   tests.test_real_135_fixtures \
   tests.test_medium_format_pixel_accuracy \
+  tests.test_135_pixel_accuracy \
+  tests.test_rotation_truth \
   -v
 PYTHONPATH=NegativeCutter-135.lrplugin python3 -m unittest discover \
   -s NegativeCutter-135.lrplugin/tests -p test_auto_frame_detection.py -v

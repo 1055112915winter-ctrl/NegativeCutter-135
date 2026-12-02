@@ -1,6 +1,6 @@
 # NegativeCutter for Capture One
 
-Capture One 版本的开发预览。它复用仓库唯一的
+Capture One 0.1.1 开发预览。它复用仓库唯一的
 `src/negativecutter_core` 检测实现，不复制 135/120 算法。
 
 当前实现链路：
@@ -72,7 +72,7 @@ NegativeCutter-CaptureOne/install.sh
 `NegativeCutter - 自动检测与批量处理`。
 
 Capture One 23 的 Scripts 菜单会在脚本等待模态输入时触发 AppleEvent
-超时，因此 0.1.0 菜单入口固定为一键自动模式，并用系统通知返回摘要。
+超时，因此菜单入口固定为一键自动模式，并用系统通知返回摘要。
 开发 bridge 仍保留 `--frames` 与 `--format` 参数，便于诊断和后续界面集成。
 
 默认安装位置：
@@ -88,3 +88,5 @@ Capture One 23 的 Scripts 菜单会在脚本等待模态输入时触发 AppleEv
 
 新版 Capture One 的 crop ratio、film negative mode 等 AppleScript 增强暂不作为
 最低依赖。详细对照见 [HOST_CAPABILITIES.md](HOST_CAPABILITIES.md)。
+
+0.1.1 新增结构化错误归类与本地反馈包导出：运行 `bin/negativecutter-captureone feedback`。诊断信息不会自动上传。
