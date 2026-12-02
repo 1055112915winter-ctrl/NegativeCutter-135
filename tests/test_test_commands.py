@@ -44,23 +44,41 @@ class TestCommandContractTests(unittest.TestCase):
             if path.name != "test_test_commands.py"
         }
         deterministic = {
+            "test_120_rotation.py",
+            "test_120_scan_edges.py",
+            "test_120_stage2_anchors.py",
+            "test_135_multiband_consensus.py",
             "test_app_diagnostics.py",
             "test_core_compatibility.py",
+            "test_detector_dead_code.py",
+            "test_development_tools.py",
+            "test_dust_cli.py",
+            "test_dust_core.py",
             "test_error_taxonomy.py",
             "test_format_api_routing.py",
             "test_format_registry.py",
+            "test_frame_count_limits.py",
+            "test_gap_adaptive_threshold.py",
+            "test_light_leak_mask.py",
             "test_lua_adapter_contracts.py",
+            "test_maxchannel_projection.py",
+            "test_medium_format_confidence.py",
             "test_medium_format_gap_refinement.py",
             "test_orientation_contract.py",
             "test_package_app.py",
+            "test_refine_boundary_pairs.py",
             "test_rotation_safety.py",
+            "test_routing_signal_features.py",
+            "test_scale_invariant_constants.py",
         }
         deterministic.update(
             path.name for path in (ROOT / "tests").glob("test_gui_*.py")
         )
         fixture = {
+            "test_135_pixel_accuracy.py",
             "test_medium_format_pixel_accuracy.py",
             "test_real_135_fixtures.py",
+            "test_rotation_truth.py",
         }
         self.assertEqual(root_tests, deterministic | fixture)
 
@@ -76,6 +94,13 @@ class TestCommandContractTests(unittest.TestCase):
             'git -C "$ROOT" diff --check',
         ):
             self.assertIn(required, source)
+
+    def test_capture_one_and_lua_regressions_are_in_gate(self):
+        source = (ROOT / "scripts/run_unit_tests.sh").read_text()
+        self.assertIn('NegativeCutter-CaptureOne/run_tests.sh" --unit', source)
+        for name in ("test_error_center.lua", "test_direction_align_fourway.lua"):
+            self.assertIn(name, source)
+            self.assertTrue((ROOT / "NegativeCutter-135.lrplugin/tests" / name).is_file())
 
 
 if __name__ == "__main__":

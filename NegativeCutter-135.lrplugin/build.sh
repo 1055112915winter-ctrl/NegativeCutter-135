@@ -167,7 +167,7 @@ if actual != expected: raise SystemExit('ERROR: manifest exact release file set 
 PY
 }
 verify_manifest "$STAGE/$PLUGIN_DIR"
-codesign --verify --deep --strict "$STAGE/$PLUGIN_DIR/NegativeCutter"
+codesign --verify --deep --strict "$STAGE/$PLUGIN_DIR/NegativeCutter/NegativeCutter"
 
 self_test() {
   local plugin="$1" output
@@ -226,6 +226,34 @@ if not isinstance(frames, list) or len(frames) != 1 or any(frames[0].get(key) !=
 PY
   rm -rf "$work"
 }
+dust_smoke() {
+  local plugin="$1" work input output payload
+  work="$(mktemp -d "$STAGE/dust-smoke.XXXXXX")"
+  input="$work/dusted.png"
+  output="$work/cleaned.png"
+  python3 - "$input" <<'PY'
+import sys
+from PIL import Image, ImageDraw
+img = Image.new("RGB", (400, 300), (120, 110, 130))
+draw = ImageDraw.Draw(img)
+draw.ellipse((197, 147, 203, 153), fill=(255, 255, 255))
+draw.ellipse((297, 197, 305, 205), fill=(0, 0, 0))
+img.save(sys.argv[1])
+PY
+  payload="$("$plugin/NegativeCutter/NegativeCutter" --dust-remove --input "$input" --output "$output")"
+  python3 - "$payload" "$output" <<'PY'
+import json, sys
+from pathlib import Path
+from PIL import Image
+payload = json.loads(sys.argv[1]); output = Path(sys.argv[2])
+if payload.get("ok") is not True or payload.get("outputPath") != str(output) or payload.get("spotCount", 0) < 2 or not output.is_file():
+    raise SystemExit("ERROR: packaged dust smoke output contract failed: " + str(payload))
+pixels = Image.open(output).convert("RGB")
+if max(pixels.getpixel((200, 150))) > 200 or min(pixels.getpixel((300, 200))) < 40:
+    raise SystemExit("ERROR: packaged dust smoke left dust pixels unrepaired")
+PY
+  rm -rf "$work"
+}
 # Both staged and extracted release bundles must run their generation-specific
 # inputs before a ZIP can survive this script: --frames 6 --format 35mm --original;
 # --frames 4 --format 645 --original.
@@ -233,6 +261,7 @@ smoke "$STAGE/$PLUGIN_DIR" "$FIXTURE_135" 6 35mm
 smoke "$STAGE/$PLUGIN_DIR" "$FIXTURE_120" 4 645
 self_test "$STAGE/$PLUGIN_DIR"
 render_smoke "$STAGE/$PLUGIN_DIR" "$FIXTURE_135"
+dust_smoke "$STAGE/$PLUGIN_DIR"
 ARCHIVE_ROOT="$STAGE/archive-root"
 mkdir "$ARCHIVE_ROOT"
 ditto "$STAGE/install.sh" "$ARCHIVE_ROOT/install.sh"
@@ -243,7 +272,7 @@ ditto -x -k "$OUTPUT_ZIP" "$EXTRACTED"
 verify_preview_runtime "$EXTRACTED/$PLUGIN_DIR"
 reject_preview_artifacts "$EXTRACTED/$PLUGIN_DIR"
 verify_manifest "$EXTRACTED/$PLUGIN_DIR"
-codesign --verify --deep --strict "$EXTRACTED/$PLUGIN_DIR/NegativeCutter"
+codesign --verify --deep --strict "$EXTRACTED/$PLUGIN_DIR/NegativeCutter/NegativeCutter"
 python3 - "$OUTPUT_ZIP" "$STAGE" <<'PY'
 import sys, zipfile
 from pathlib import Path
@@ -268,4 +297,5 @@ smoke "$EXTRACTED/$PLUGIN_DIR" "$FIXTURE_135" 6 35mm
 smoke "$EXTRACTED/$PLUGIN_DIR" "$FIXTURE_120" 4 645
 self_test "$EXTRACTED/$PLUGIN_DIR"
 render_smoke "$EXTRACTED/$PLUGIN_DIR" "$FIXTURE_135"
+dust_smoke "$EXTRACTED/$PLUGIN_DIR"
 echo "Built $OUTPUT_ZIP"

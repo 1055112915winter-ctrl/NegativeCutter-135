@@ -12,6 +12,7 @@ import os
 import platform
 import subprocess
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -110,6 +111,7 @@ def _error_code(message):
         return "EXECUTION_PERMISSION_DENIED"
     if (
         "decode" in text
+        or "无法解码" in text
         or "cannot identify image" in text
         or "unidentifiedimageerror" in text
         or "damaged" in text
@@ -137,10 +139,12 @@ def _quarantine_state(path):
 
 def _self_test():
     """Run a photo-free runtime probe and return a structured diagnostic."""
+    from filmcrop import __version__
     architecture = platform.machine()
     macos_version = platform.mac_ver()[0] if sys.platform == "darwin" else ""
     result = {
         "ok": True,
+        "version": __version__,
         "errorCode": "OK",
         "executablePath": sys.executable,
         "architecture": architecture,
@@ -188,6 +192,55 @@ def _preview_error(message):
     return 2
 
 
+def _dust_error(message, code="ENGINE_LOAD_FAILED"):
+    payload = {"error": str(message)}
+    payload.update(_taxonomy_payload(code))
+    print(json.dumps(payload, separators=(",", ":")))
+    print(str(message), file=sys.stderr)
+    return 2
+
+
+def _dust_remove_cli(args):
+    """--dust-remove: detect dust spots and TELEA-repair them; JSON on stdout."""
+    from negativecutter_core import dust as dust_mod
+
+    missing = [name for name in ("input", "output") if getattr(args, name) is None]
+    if missing:
+        return _dust_error("missing required dust arguments: " + ", ".join(missing))
+    if not Path(args.input).exists():
+        return _dust_error(f"文件不存在: {args.input}", "FILE_NOT_FOUND")
+    t0 = time.time()
+    try:
+        img = dust_mod.imread_any(args.input)
+        result = dust_mod.detect_spots(
+            img, sensitivity=args.sensitivity,
+            min_area=args.min_area, max_bbox=args.max_size, dilate=args.dilate,
+        )
+        repaired = (
+            dust_mod.repair_image(img, result.mask, radius=args.radius)
+            if result.spots else img
+        )
+        spot_count = len(result.spots)
+        masked_pixels = int(result.mask.sum())
+        # Free the full-image mask (hundreds of MB at 200MP) before encoding
+        # the output; imencode needs its own large buffer on top of the image.
+        del result
+        dust_mod.write_image(args.output, repaired)
+    except dust_mod.DustCancelledError as exc:  # not cancellable from CLI, defensive
+        return _dust_error(exc, "ENGINE_LOAD_FAILED")
+    except Exception as exc:
+        _log(f"dust remove FAILED: {exc}\n{traceback.format_exc()}")
+        return _dust_error(exc, _error_code(exc))
+    print(json.dumps({
+        "ok": True,
+        "outputPath": str(args.output),
+        "spotCount": spot_count,
+        "maskedPixels": masked_pixels,
+        "elapsedSec": round(time.time() - t0, 2),
+    }, separators=(",", ":")))
+    return 0
+
+
 def _render_preview_cli(args):
     from filmcrop.preview import adjust_frames, render_preview
 
@@ -215,6 +268,22 @@ def _render_preview_cli(args):
 def main():
     if "--self-test" in sys.argv[1:]:
         return _self_test()
+    if "--dust-remove" in sys.argv[1:]:
+        import argparse
+        parser = argparse.ArgumentParser(add_help=False)
+        parser.add_argument("--dust-remove", action="store_true")
+        parser.add_argument("--input")
+        parser.add_argument("--output")
+        parser.add_argument("--sensitivity", type=int, default=30)
+        parser.add_argument("--min-area", dest="min_area", type=int, default=3)
+        parser.add_argument("--max-size", dest="max_size", type=int, default=40)
+        parser.add_argument("--dilate", type=int, default=1)
+        parser.add_argument("--radius", type=int, default=3)
+        try:
+            args = parser.parse_args(sys.argv[1:])
+        except SystemExit:
+            return _dust_error("invalid dust arguments")
+        return _dust_remove_cli(args)
     if "--render-preview" in sys.argv[1:]:
         import argparse
         parser = argparse.ArgumentParser(add_help=False)

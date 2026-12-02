@@ -1,0 +1,236 @@
+import sys
+import unittest
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from negativecutter_core import dust
+
+
+def _gradient(h=400, w=600, value=120):
+    """Smooth BGR background: slow gradients must not trigger detection."""
+    y = np.linspace(0, 30, h, dtype=np.float32)[:, None]
+    x = np.linspace(0, 20, w, dtype=np.float32)[None, :]
+    base = value + y + x
+    return np.dstack([base, base - 10, base + 10]).clip(0, 255).astype(np.uint8)
+
+
+def _plant(img, x, y, r, value):
+    cv2.circle(img, (x, y), r, value, -1)
+    return img
+
+
+class SensitivityTest(unittest.TestCase):
+    def test_threshold_decreases_as_sensitivity_rises(self):
+        t15 = dust.sensitivity_to_threshold(15)
+        t30 = dust.sensitivity_to_threshold(30)
+        t45 = dust.sensitivity_to_threshold(45)
+        self.assertGreater(t15, t30)
+        self.assertGreater(t30, t45)
+
+    def test_threshold_is_clamped_to_valid_range(self):
+        self.assertEqual(dust.sensitivity_to_threshold(1),
+                         dust.sensitivity_to_threshold(0))
+        self.assertEqual(dust.sensitivity_to_threshold(100),
+                         dust.sensitivity_to_threshold(200))
+        self.assertGreaterEqual(dust.sensitivity_to_threshold(100), 4.0)
+
+
+class DetectionTest(unittest.TestCase):
+    def test_bright_dark_and_color_spots_are_detected(self):
+        img = _gradient()
+        _plant(img, 100, 100, 3, (255, 255, 255))   # bright
+        _plant(img, 300, 150, 3, (0, 0, 0))         # dark
+        _plant(img, 500, 300, 3, (60, 60, 255))     # color cast
+        result = dust.detect_spots(img, sensitivity=30)
+        hits = [(s.x, s.y) for s in result.spots]
+        for (x, y) in ((100, 100), (300, 150), (500, 300)):
+            self.assertTrue(
+                any(abs(hx - x) <= 4 and abs(hy - y) <= 4 for hx, hy in hits),
+                f"spot at {(x, y)} not detected: {hits}",
+            )
+
+    def test_smooth_background_yields_no_spots(self):
+        result = dust.detect_spots(_gradient(), sensitivity=30)
+        self.assertEqual(result.spots, [])
+        self.assertEqual(int(result.mask.sum()), 0)
+
+    def test_large_smooth_content_is_not_detected(self):
+        img = _gradient()
+        blob = np.zeros(img.shape[:2], np.uint8)
+        cv2.circle(blob, (200, 200), 60, 255, -1)
+        blob = cv2.GaussianBlur(blob, (61, 61), 0)
+        img = cv2.add(img, cv2.cvtColor(blob // 2, cv2.COLOR_GRAY2BGR))
+        result = dust.detect_spots(img, sensitivity=30, max_bbox=40)
+        self.assertEqual(result.spots, [])
+
+    def test_hard_blob_is_not_flagged_as_one_spot(self):
+        # A hard-edged white disk is rejected as a whole; only rim slivers
+        # (thin top-hat artifacts) may survive, never the blob body.
+        img = _gradient()
+        _plant(img, 200, 200, 30, (255, 255, 255))
+        result = dust.detect_spots(img, sensitivity=30, max_bbox=40)
+        for spot in result.spots:
+            self.assertLessEqual(max(spot.width, spot.height), 40)
+        self.assertFalse(result.mask[200, 200])
+
+    def test_long_scratch_is_rejected_by_bbox(self):
+        img = _gradient()
+        cv2.line(img, (50, 200), (500, 210), (255, 255, 255), 2)
+        result = dust.detect_spots(img, sensitivity=30, max_bbox=40)
+        self.assertEqual(result.spots, [])
+
+    def test_min_area_rejects_single_pixel_noise(self):
+        img = _gradient()
+        img[100, 100] = (255, 255, 255)
+        strict = dust.detect_spots(img, sensitivity=30, min_area=3)
+        self.assertEqual(strict.spots, [])
+        loose = dust.detect_spots(img, sensitivity=30, min_area=1)
+        self.assertTrue(loose.spots)
+
+    def test_spot_on_tile_seam_is_counted_once(self):
+        img = _gradient(h=2500, w=2500)
+        _plant(img, 150, dust.TILE_SIZE, 4, (255, 255, 255))  # on y=2048 seam
+        _plant(img, dust.TILE_SIZE, 2000, 4, (0, 0, 0))       # on x=2048 seam
+        result = dust.detect_spots(img, sensitivity=30)
+        self.assertEqual(len(result.spots), 2)
+
+    def test_progress_and_cancellation(self):
+        calls = []
+        dust.detect_spots(_gradient(), on_progress=calls.append)
+        self.assertTrue(calls)
+        self.assertAlmostEqual(calls[-1], 1.0)
+
+        with self.assertRaises(dust.DustCancelledError):
+            dust.detect_spots(_gradient(), is_cancelled=lambda: True)
+
+    def test_result_reports_image_geometry(self):
+        result = dust.detect_spots(_gradient(h=123, w=456), sensitivity=30)
+        self.assertEqual((result.image_width, result.image_height), (456, 123))
+        self.assertEqual(result.mask.shape, (123, 456))
+        self.assertEqual(result.mask.dtype, np.uint8)
+        self.assertLessEqual(result.mask.max(), 1)
+
+
+class ExclusionTest(unittest.TestCase):
+    def test_active_mask_drops_only_excluded_spots(self):
+        img = _gradient()
+        _plant(img, 100, 100, 3, (255, 255, 255))
+        _plant(img, 400, 300, 3, (0, 0, 0))
+        result = dust.detect_spots(img, sensitivity=30)
+        self.assertEqual(len(result.spots), 2)
+
+        kept = result.active_mask(excluded=[0])
+        self.assertLess(int(kept.sum()), int(result.mask.sum()))
+        # The other spot's centroid must survive the exclusion.
+        other = result.spots[1]
+        self.assertTrue(kept[other.y, other.x] or kept[other.y - 2:other.y + 3,
+                                                         other.x - 2:other.x + 3].any())
+        self.assertEqual(int(result.active_mask(excluded=[0, 1]).sum()), 0)
+
+    def test_exclude_with_out_of_range_index_raises(self):
+        img = _gradient()
+        _plant(img, 100, 100, 3, (255, 255, 255))
+        result = dust.detect_spots(img, sensitivity=30)
+        with self.assertRaises(IndexError):
+            result.active_mask(excluded=[5])
+
+
+class RepairTest(unittest.TestCase):
+    def _repaired_value(self, img, mask, x, y):
+        out = dust.repair_region(img, mask)
+        return out[y, x]
+
+    def test_8bit_bgr_spot_is_filled_from_surroundings(self):
+        img = _gradient()
+        _plant(img, 300, 200, 3, (255, 255, 255))
+        result = dust.detect_spots(img, sensitivity=30)
+        out = dust.repair_region(img, result.mask)
+        self.assertEqual(out.dtype, np.uint8)
+        self.assertEqual(out.shape, img.shape)
+        self.assertLess(abs(int(out[200, 300, 0]) - int(img[200, 304, 0])), 30)
+
+    def test_16bit_repair_preserves_depth_and_fills_spot(self):
+        img8 = _gradient()
+        _plant(img8, 300, 200, 3, (255, 255, 255))
+        img16 = img8.astype(np.uint16) * 257
+        mask = np.zeros(img16.shape[:2], np.uint8)
+        cv2.circle(mask, (300, 200), 5, 1, -1)
+        out = dust.repair_region(img16, mask)
+        self.assertEqual(out.dtype, np.uint16)
+        self.assertLess(abs(int(out[200, 300, 0]) - int(out[200, 304, 0])), 3000)
+        # Untouched pixels must be bit-identical.
+        self.assertTrue(np.array_equal(out[0:100], img16[0:100]))
+
+    def test_gray_image_stays_2d(self):
+        img = _gradient()[:, :, 0].copy()
+        _plant(img, 200, 150, 3, 255)
+        mask = np.zeros(img.shape, np.uint8)
+        cv2.circle(mask, (200, 150), 5, 1, -1)
+        out = dust.repair_region(img, mask)
+        self.assertEqual(out.ndim, 2)
+        self.assertEqual(out.dtype, np.uint8)
+        self.assertLess(int(out[150, 200]), 200)
+
+    def test_bgra_alpha_channel_survives(self):
+        img = cv2.cvtColor(_gradient(), cv2.COLOR_BGR2BGRA)
+        img[:, :, 3] = 200
+        _plant(img, 200, 150, 3, (255, 255, 255, 200))
+        mask = np.zeros(img.shape[:2], np.uint8)
+        cv2.circle(mask, (200, 150), 5, 1, -1)
+        out = dust.repair_region(img, mask)
+        self.assertEqual(out.shape[2], 4)
+        self.assertTrue((out[:, :, 3] == 200).all())
+
+    def test_bgra16_repair_preserves_depth_and_alpha(self):
+        img = cv2.cvtColor(_gradient(), cv2.COLOR_BGR2BGRA).astype(np.uint16) * 257
+        img[:, :, 3] = 40000
+        mask = np.zeros(img.shape[:2], np.uint8)
+        cv2.circle(mask, (200, 150), 5, 1, -1)
+        out = dust.repair_region(img, mask)
+        self.assertEqual(out.dtype, np.uint16)
+        self.assertTrue((out[:, :, 3] == 40000).all())
+
+    def test_repair_image_tiled_matches_direct_repair(self):
+        img = _gradient(h=800, w=900)
+        _plant(img, 150, 256, 3, (255, 255, 255))  # on the tile=256 y-seam
+        _plant(img, 700, 700, 3, (0, 0, 0))
+        mask = np.zeros(img.shape[:2], np.uint8)
+        cv2.circle(mask, (150, 256), 5, 1, -1)
+        cv2.circle(mask, (700, 700), 5, 1, -1)
+        out = dust.repair_image(img, mask, tile=256)
+        self.assertLess(int(out[256, 150, 0]), 200)
+        self.assertGreater(int(out[700, 700, 0]), 50)
+
+    def test_repair_image_cancellation(self):
+        img = _gradient()
+        mask = np.zeros(img.shape[:2], np.uint8)
+        with self.assertRaises(dust.DustCancelledError):
+            dust.repair_image(img, mask, is_cancelled=lambda: True)
+
+
+class IoTest(unittest.TestCase):
+    def test_write_and_read_roundtrip(self):
+        import tempfile
+        from pathlib import Path
+
+        img = _gradient()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "roundtrip.png"
+            dust.write_image(path, img)
+            back = dust.imread_any(path)
+        self.assertEqual(back.shape, img.shape)
+        self.assertTrue(np.array_equal(back, img))
+
+    def test_imread_missing_file_raises(self):
+        with self.assertRaises((FileNotFoundError, ValueError)):
+            dust.imread_any("/nonexistent/definitely-missing.tif")
+
+
+if __name__ == "__main__":
+    unittest.main()

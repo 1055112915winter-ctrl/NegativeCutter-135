@@ -224,6 +224,9 @@ def crop_and_save(
     quality: int = 95,
     color_space: str = "sRGB",
     on_frame: "callable | None" = None,
+    dust_mask: "np.ndarray | None" = None,
+    dust_radius: int = 3,
+    is_cancelled: "callable | None" = None,
 ) -> List[str]:
     """
     Crop each frame from *image_path* and save to *output_dir*.
@@ -241,6 +244,15 @@ def crop_and_save(
         ICC profile hint (``sRGB`` or ``Adobe RGB``).  The original
         image's ICC profile is preserved when possible; for JPEG
         exports the profile is embedded if the source contained one.
+    dust_mask : numpy array, optional
+        Full-image 0/1 dust mask in source pixel coordinates.  When
+        given, each cropped frame is TELEA-repaired with the matching
+        mask slice (via ``negativecutter_core.dust``) before saving.
+    dust_radius : int
+        Inpaint radius used for dust repair.
+    is_cancelled : callable, optional
+        Checked before each frame; when it returns true the export stops
+        and the files written so far are returned.
 
     Returns
     -------
@@ -267,6 +279,8 @@ def crop_and_save(
             tiff_array = _load_16bit_tiff(image_path, orientation)
 
         for frame in frames:
+            if is_cancelled is not None and is_cancelled():
+                break
             left = frame.get("left", 0)
             top = frame.get("top", 0)
             right = frame.get("right", img.width)
@@ -275,11 +289,19 @@ def crop_and_save(
             suffix = f"_frame_{idx:02d}"
             save_kwargs: dict = {"icc_profile": icc_profile} if icc_profile else {}
 
+            mask_slice = None
+            if dust_mask is not None:
+                candidate = dust_mask[top:bottom, left:right]
+                if candidate.any():
+                    mask_slice = candidate
+
             if tiff_array is not None:
                 from filmcrop._vendor import tifffile
 
                 dest = out / f"{base_name}{suffix}.tif"
                 crop_array = tiff_array[top:bottom, left:right]
+                if mask_slice is not None:
+                    crop_array = _repair_dust(crop_array, mask_slice, dust_radius)
                 write_kwargs: dict = {"metadata": None}
                 if crop_array.ndim == 3 and crop_array.shape[2] >= 3:
                     write_kwargs["photometric"] = "rgb"
@@ -290,6 +312,9 @@ def crop_and_save(
                 tifffile.imwrite(dest, crop_array, **write_kwargs)
             else:
                 crop = img.crop((left, top, right, bottom))
+                if mask_slice is not None:
+                    repaired = _repair_dust(np.array(crop), mask_slice, dust_radius)
+                    crop = Image.fromarray(repaired)
                 if fmt_lower in ("tiff", "tif"):
                     dest = out / f"{base_name}{suffix}.tif"
                     crop.save(dest, format="TIFF", **save_kwargs)
@@ -308,3 +333,9 @@ def crop_and_save(
                 on_frame(idx, str(dest))
 
     return written
+
+
+def _repair_dust(arr: np.ndarray, mask_slice: np.ndarray, radius: int) -> np.ndarray:
+    from negativecutter_core.dust import repair_region
+
+    return repair_region(np.ascontiguousarray(arr), mask_slice, radius)

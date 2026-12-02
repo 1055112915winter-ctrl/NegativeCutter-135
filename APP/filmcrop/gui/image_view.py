@@ -4,13 +4,15 @@ Dark canvas, metallic frame overlays, zoom + pan + drag.
 """
 
 from PyQt6.QtCore import Qt, QRectF
-from PyQt6.QtGui import QImage, QPixmap, QPen, QColor
+from PyQt6.QtGui import QImage, QPixmap, QPen, QColor, QBrush
 from PyQt6.QtWidgets import (
     QGraphicsView,
     QGraphicsScene,
     QGraphicsPixmapItem,
     QGraphicsRectItem,
     QGraphicsTextItem,
+    QGraphicsEllipseItem,
+    QGraphicsItem,
 )
 
 import numpy as np
@@ -20,6 +22,39 @@ from filmcrop.gui.frame_item import DraggableFrameItem
 from filmcrop.gui.theme import CANVAS_BG, BORDER_WARM, frame_color, TEXT_PRIMARY
 
 Image.MAX_IMAGE_PIXELS = None
+
+
+class DustSpotItem(QGraphicsEllipseItem):
+    """Clickable dust marker; keeps constant screen size at any zoom."""
+
+    _RADIUS = 7
+
+    def __init__(self, index: int, x: float, y: float, on_toggle=None):
+        r = self._RADIUS
+        super().__init__(-r, -r, 2 * r, 2 * r)
+        self.setPos(x, y)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        self.setZValue(20)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._index = index
+        self._on_toggle = on_toggle
+        self.set_excluded(False)
+
+    def set_excluded(self, excluded: bool):
+        self._excluded = excluded
+        color = QColor("#7a7a7a") if excluded else QColor("#ffb020")
+        pen = QPen(color, 2)
+        pen.setCosmetic(True)
+        self.setPen(pen)
+        fill = QColor(color)
+        fill.setAlpha(40 if excluded else 90)
+        self.setBrush(QBrush(fill))
+        self.setToolTip("已排除（点击恢复）" if excluded else "尘点（点击排除）")
+
+    def mousePressEvent(self, event):
+        if self._on_toggle is not None:
+            self._on_toggle(self._index)
+        event.accept()
 
 
 def _normalize_16bit_array(arr: np.ndarray) -> Image.Image:
@@ -78,6 +113,7 @@ class ImageView(QGraphicsView):
 
         self._frame_items: list[DraggableFrameItem] = []
         self._label_items: list[QGraphicsTextItem] = []
+        self._dust_items: list[DustSpotItem] = []
         self._selected_idx = -1
         self._on_frame_changed = None
         self._on_frame_released = None
@@ -218,6 +254,33 @@ class ImageView(QGraphicsView):
             label = self._label_items[idx]
             frame = self._frame_items[idx].frame_data()
             label.setPos(frame["left"] + 4, frame["top"] + 4)
+
+    # ------------------------------------------------------------------ #
+    # Dust spot markers
+    # ------------------------------------------------------------------ #
+
+    def set_dust_spots(self, spots: list, excluded=(), on_toggle=None):
+        """Draw one clickable marker per dust spot (full-image coordinates)."""
+        self.clear_dust_spots()
+        excluded = set(excluded)
+        for i, spot in enumerate(spots):
+            x = getattr(spot, "x", None)
+            y = getattr(spot, "y", None)
+            if x is None or y is None:
+                continue
+            item = DustSpotItem(i, x, y, on_toggle=on_toggle)
+            item.set_excluded(i in excluded)
+            self._scene.addItem(item)
+            self._dust_items.append(item)
+
+    def set_spot_excluded(self, index: int, excluded: bool):
+        if 0 <= index < len(self._dust_items):
+            self._dust_items[index].set_excluded(excluded)
+
+    def clear_dust_spots(self):
+        for item in self._dust_items:
+            self._scene.removeItem(item)
+        self._dust_items.clear()
 
     # ------------------------------------------------------------------ #
     # Zoom

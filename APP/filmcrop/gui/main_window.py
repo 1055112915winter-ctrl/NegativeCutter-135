@@ -19,7 +19,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt, QTimer, QThread, pyqtSignal
 from PyQt6.QtGui import QAction, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
@@ -95,6 +95,37 @@ def _bit_depth_from_image(img) -> int:
     return 8
 
 
+class DustDetectWorker(QThread):
+    """Run core dust detection off the GUI thread."""
+
+    progress = pyqtSignal(int)
+    finished_ok = pyqtSignal(object)
+    failed = pyqtSignal(str)
+    cancelled = pyqtSignal()
+
+    def __init__(self, image_path: str, sensitivity: int, parent=None):
+        super().__init__(parent)
+        self._image_path = image_path
+        self._sensitivity = sensitivity
+
+    def run(self):
+        from negativecutter_core import dust
+
+        try:
+            img = dust.imread_any(self._image_path)
+            result = dust.detect_spots(
+                img,
+                sensitivity=self._sensitivity,
+                on_progress=lambda f: self.progress.emit(int(f * 100)),
+                is_cancelled=self.isInterruptionRequested,
+            )
+            self.finished_ok.emit(result)
+        except dust.DustCancelledError:
+            self.cancelled.emit()
+        except Exception as e:  # surfaced to the user verbatim
+            self.failed.emit(str(e))
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -118,6 +149,10 @@ class MainWindow(QMainWindow):
         self._img_w = 0
         self._img_h = 0
         self._dng_tmp_path: str | None = None
+        self._dust_result = None
+        self._dust_excluded: set = set()
+        self._dust_worker: DustDetectWorker | None = None
+        self._dust_progress: QProgressDialog | None = None
 
         self._build_ui()
         self._build_menu()
@@ -232,6 +267,41 @@ class MainWindow(QMainWindow):
         c1.addWidget(self._btn_detect)
 
         panel_layout.addWidget(card1)
+
+        # ── Card 1.5: 除尘 ──
+        card_dust = self._make_card()
+        cd = QVBoxLayout(card_dust)
+        cd.setContentsMargins(15, 14, 15, 15)
+        cd.setSpacing(10)
+
+        cd.addWidget(self._section_title("DUST"))
+        cd.addWidget(QLabel("除尘灵敏度"))
+        self._dust_sens_combo = QComboBox()
+        self._dust_sens_combo.setMinimumHeight(40)
+        self._dust_sens_combo.addItem("保守", 15)
+        self._dust_sens_combo.addItem("标准", 30)
+        self._dust_sens_combo.addItem("强力", 45)
+        self._dust_sens_combo.setCurrentIndex(1)
+        cd.addWidget(self._dust_sens_combo)
+
+        self._btn_dust_preview = QPushButton("尘点预览")
+        self._btn_dust_preview.setEnabled(False)
+        self._btn_dust_preview.setToolTip(
+            "检测整图尘点并在画布上标记；点击标记可排除误检，导出时按标记修补"
+        )
+        self._btn_dust_preview.clicked.connect(self._on_dust_preview)
+        cd.addWidget(self._btn_dust_preview)
+
+        self._btn_dust_reset = QPushButton("重置排除")
+        self._btn_dust_reset.setEnabled(False)
+        self._btn_dust_reset.setToolTip("恢复所有被排除的尘点标记")
+        self._btn_dust_reset.clicked.connect(self._on_dust_reset)
+        cd.addWidget(self._btn_dust_reset)
+
+        self._dust_status = self._hint_label("未检测")
+        cd.addWidget(self._dust_status)
+
+        panel_layout.addWidget(card_dust)
 
         # ── Card 2: 帧列表 + 坐标编辑 ──
         card2 = self._make_card()
@@ -467,6 +537,7 @@ class MainWindow(QMainWindow):
 
     def _load_image(self, path: str):
         self._cleanup_dng_tmp()
+        self._clear_dust_state()
 
         suffix = Path(path).suffix.lower()
         progress = QProgressDialog("正在打开图像...", "取消", 0, 0, self)
@@ -502,6 +573,7 @@ class MainWindow(QMainWindow):
             f"{Path(path).name}  {self._img_w}×{self._img_h}  {bit_depth}bit{loader_note}"
         )
         self._btn_detect.setEnabled(True)
+        self._btn_dust_preview.setEnabled(True)
         self._frames = []
         for key, max_val in (("top", self._img_h), ("bottom", self._img_h),
                              ("left", self._img_w), ("right", self._img_w)):
@@ -525,8 +597,10 @@ class MainWindow(QMainWindow):
         self._img_w = self._img_h = 0
         self._frames = []
         self._image_view.clear_image()
+        self._clear_dust_state()
         self._clear_edit_history()
         self._btn_detect.setEnabled(False)
+        self._btn_dust_preview.setEnabled(False)
         self._update_frame_list()
         self._update_export_buttons()
 
@@ -685,6 +759,102 @@ class MainWindow(QMainWindow):
         self._update_frame_list()
         self._update_export_buttons()
         self._draw_frame_overlays()
+
+    # ------------------------------------------------------------------ #
+    # Dust spot preview
+    # ------------------------------------------------------------------ #
+
+    def _dust_source_path(self) -> str | None:
+        if self._image_path is None:
+            return None
+        if Path(self._image_path).suffix.lower() == ".dng" and self._dng_tmp_path:
+            return self._dng_tmp_path
+        return self._image_path
+
+    def _on_dust_preview(self):
+        source = self._dust_source_path()
+        if source is None or self._dust_worker is not None:
+            return
+        self._btn_dust_preview.setEnabled(False)
+        progress = QProgressDialog("正在检测尘点...", "取消", 0, 100, self)
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+        progress.show()
+        self._dust_progress = progress
+        worker = DustDetectWorker(source, self._dust_sens_combo.currentData(), self)
+        self._dust_worker = worker
+        worker.progress.connect(progress.setValue)
+        worker.finished_ok.connect(self._on_dust_finished)
+        worker.failed.connect(self._on_dust_failed)
+        worker.cancelled.connect(self._on_dust_cancelled)
+        progress.canceled.connect(worker.requestInterruption)
+        worker.start()
+
+    def _dust_cleanup_worker(self):
+        worker = self._dust_worker
+        if worker is not None:
+            worker.wait(10000)
+        self._dust_worker = None
+        if self._dust_progress is not None:
+            self._dust_progress.close()
+            self._dust_progress = None
+        self._btn_dust_preview.setEnabled(self._image_path is not None)
+
+    def _on_dust_finished(self, result):
+        self._dust_cleanup_worker()
+        self._dust_result = result
+        self._dust_excluded = set()
+        self._image_view.set_dust_spots(result.spots, on_toggle=self._on_dust_toggle)
+        self._update_dust_status()
+        self._status.showMessage(
+            f"尘点检测完成：检出 {len(result.spots)} 处（点击画布上的标记可排除误检）"
+        )
+
+    def _on_dust_failed(self, message: str):
+        self._dust_cleanup_worker()
+        self._clear_dust_state()
+        self._status.showMessage(f"尘点检测失败: {message}")
+        QMessageBox.warning(self, "尘点检测失败", message)
+
+    def _on_dust_cancelled(self):
+        self._dust_cleanup_worker()
+        self._status.showMessage("尘点检测已取消")
+
+    def _on_dust_toggle(self, index: int):
+        if self._dust_result is None:
+            return
+        excluded = index not in self._dust_excluded
+        if excluded:
+            self._dust_excluded.add(index)
+        else:
+            self._dust_excluded.discard(index)
+        self._image_view.set_spot_excluded(index, excluded)
+        self._update_dust_status()
+
+    def _on_dust_reset(self):
+        if self._dust_result is None:
+            return
+        for index in sorted(self._dust_excluded):
+            self._image_view.set_spot_excluded(index, False)
+        self._dust_excluded = set()
+        self._update_dust_status()
+
+    def _update_dust_status(self):
+        if self._dust_result is None:
+            self._dust_status.setText("未检测")
+            self._btn_dust_reset.setEnabled(False)
+            return
+        self._dust_status.setText(
+            f"检出 {len(self._dust_result.spots)} 处，排除 {len(self._dust_excluded)} 处"
+        )
+        self._btn_dust_reset.setEnabled(bool(self._dust_excluded))
+
+    def _clear_dust_state(self):
+        self._dust_result = None
+        self._dust_excluded = set()
+        self._image_view.clear_dust_spots()
+        self._update_dust_status()
 
     def _update_frame_list(self):
         previous_row = self._frame_list.currentRow()
@@ -1063,6 +1233,10 @@ class MainWindow(QMainWindow):
         self._status.showMessage(f"XMP 已保存: {path}")
 
     def closeEvent(self, event):
+        if self._dust_worker is not None:
+            self._dust_worker.requestInterruption()
+            self._dust_worker.wait(5000)
+            self._dust_worker = None
         self._cleanup_dng_tmp()
         if self._api_running:
             self._on_stop_api()
@@ -1072,12 +1246,17 @@ class MainWindow(QMainWindow):
         if not self._image_path or not self._frames:
             return
 
+        dust_count = 0
+        if self._dust_result is not None:
+            dust_count = len(self._dust_result.spots) - len(self._dust_excluded)
+
         dialog = ExportDialog(
             self._image_path,
             self,
             default_format=getattr(self, "_source_fmt", "TIFF"),
             default_color_space=getattr(self, "_source_color_space", "sRGB"),
             default_jpeg_quality=getattr(self, "_source_jpeg_quality", 95),
+            dust_count=dust_count,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -1089,16 +1268,21 @@ class MainWindow(QMainWindow):
         if not out_dir:
             return
 
+        dust_mask = None
+        if opts.get("dust_remove") and self._dust_result is not None:
+            dust_mask = self._dust_result.active_mask(self._dust_excluded)
+
         progress = QProgressDialog("正在导出裁切图像...", "取消", 0, len(self._frames), self)
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setMinimumDuration(0)
         progress.show()
 
         paths: list[str] = []
+        verb = "除尘并导出" if dust_mask is not None else "导出"
 
         def _on_frame(i: int, _path: str) -> None:
             progress.setValue(i - 1)
-            progress.setLabelText(f"正在导出帧 {i}/{len(self._frames)}...")
+            progress.setLabelText(f"正在{verb}帧 {i}/{len(self._frames)}...")
             QApplication.processEvents()
 
         try:
@@ -1113,6 +1297,8 @@ class MainWindow(QMainWindow):
                 quality=opts["quality"],
                 color_space=opts["color_space"],
                 on_frame=_on_frame,
+                dust_mask=dust_mask,
+                is_cancelled=progress.wasCanceled,
             )
         except Exception as e:
             import traceback
@@ -1126,7 +1312,12 @@ class MainWindow(QMainWindow):
             )
 
         progress.setValue(len(self._frames))
-        self._status.showMessage(f"已导出 {len(paths)} 张图像到 {out_dir}")
+        if 0 < len(paths) < len(self._frames):
+            self._status.showMessage(
+                f"已取消：写出 {len(paths)}/{len(self._frames)} 张图像到 {out_dir}"
+            )
+        else:
+            self._status.showMessage(f"已导出 {len(paths)} 张图像到 {out_dir}")
 
     # ------------------------------------------------------------------ #
     # Diagnostics / feedback

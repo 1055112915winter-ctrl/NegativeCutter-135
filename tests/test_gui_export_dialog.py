@@ -60,6 +60,27 @@ class ExportDialogTest(unittest.TestCase):
         settings.setValue.assert_any_call(ExportDialog._QUALITY_KEY, 76)
         settings.sync.assert_called_once_with()
 
+    def test_dust_checkbox_disabled_without_preview(self):
+        dialog = ExportDialog(image_path="/tmp/scan.tif", dust_count=0)
+        self.addCleanup(dialog.close)
+
+        self.assertFalse(dialog._dust_check.isEnabled())
+        self.assertFalse(dialog._dust_check.isChecked())
+        self.assertIn("0", dialog._dust_check.text())
+        self.assertFalse(dialog.options()["dust_remove"])
+
+    def test_dust_checkbox_defaults_on_and_maps_to_options(self):
+        dialog = ExportDialog(image_path="/tmp/scan.tif", dust_count=631)
+        self.addCleanup(dialog.close)
+
+        self.assertTrue(dialog._dust_check.isEnabled())
+        self.assertTrue(dialog._dust_check.isChecked())
+        self.assertIn("631", dialog._dust_check.text())
+        self.assertTrue(dialog.options()["dust_remove"])
+
+        dialog._dust_check.setChecked(False)
+        self.assertFalse(dialog.options()["dust_remove"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -46,6 +46,7 @@ a = Analysis(
         'negativecutter_core.orientation',
         'negativecutter_core.medium_format',
         'negativecutter_core.errors',
+        'negativecutter_core.dust',
         # GUI modules
         'filmcrop.gui',
         'filmcrop.gui.main_window',
@@ -231,8 +232,8 @@ app = BUNDLE(
     info_plist={
         'CFBundleName': 'NegativeCutter',
         'CFBundleDisplayName': 'NegativeCutter',
-        'CFBundleShortVersionString': '2.4.7',
-        'CFBundleVersion': '2.4.7',
+        'CFBundleShortVersionString': '2.4.8',
+        'CFBundleVersion': '2.4.8',
         'NSHighResolutionCapable': True,
         'LSMinimumSystemVersion': os.environ.get('NEGATIVECUTTER_MIN_MACOS_VERSION', '14.0'),
     },

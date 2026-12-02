@@ -27,6 +27,12 @@ Capture One AS ─┘
   settings, preview-mode, progress, cancellation, and outcome flow used by
   Detect Frames and Batch Process. The two menu files remain thin entry
   adapters that provide their titles, preference keys, and defaults.
+- `src/negativecutter_core/dust.py` owns dust-spot detection and TELEA
+  repair. The APP runs detection on the loaded image for its canvas preview
+  overlay and reuses the confirmed mask in `APP/filmcrop/export.py` at
+  export time; the packaged engine exposes the same pipeline as
+  `detect_thumb.py --dust-remove`. Released binaries ship TELEA only; LaMa
+  (torch) stays in the development tool `dust/instant_dust_remover.py`.
 - `src/negativecutter_core/errors.py` owns the error taxonomy (errorCode →
   category + user-facing hint). `NegativeCutter-135.lrplugin/ErrorCenter.lua`
   and `NegativeCutter-CaptureOne/negativecutter_captureone/diagnostics.py`

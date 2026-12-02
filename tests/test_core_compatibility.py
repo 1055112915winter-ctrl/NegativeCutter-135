@@ -35,6 +35,7 @@ class CoreCompatibilityTests(unittest.TestCase):
                 self.assertIn("negativecutter_core.detector", source)
                 self.assertIn("negativecutter_core.rotation", source)
                 self.assertIn("negativecutter_core.formats", source)
+                self.assertIn("negativecutter_core.dust", source)
                 self.assertRegex(source, r"pathex=.*src")
 
     def test_app_detector_is_the_canonical_core_module(self):

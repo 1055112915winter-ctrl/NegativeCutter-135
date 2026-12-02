@@ -38,6 +38,7 @@ a = Analysis(
         'negativecutter_core.orientation',
         'negativecutter_core.medium_format',
         'negativecutter_core.errors',
+        'negativecutter_core.dust',
         # rawpy + LibRaw for DNG decoding
         'rawpy',
         # PIL image plugins (lazy-loaded, must be explicit for PyInstaller)
