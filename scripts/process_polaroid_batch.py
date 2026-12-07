@@ -106,7 +106,17 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
     else:
         detection, _ = _detect(engine, source, args.detect_timeout)
         _write_json(detection_path, detection)
-    record["cards"] = int(detection.get("frameCount", 0))
+    if (detection.get("error") or not detection.get("frames")) and args.allow_review:
+        from negativecutter_core.detector import analyze_image
+        from negativecutter_core.formats import format_aspect_ratio
+        review = analyze_image(
+            str(source), expected_frames=0,
+            aspect_ratio=format_aspect_ratio("instax"),
+            include_review_frames=True, film_format="instax")
+        if review.get("frames"):
+            detection = review
+            _write_json(detection_path, detection)
+    record["cards"] = int(detection.get("frameCount") or len(detection.get("frames") or []))
     record["detectionSeconds"] = detection.get("debug", {}).get("elapsedSeconds")
     if detection.get("error") or not detection.get("frames"):
         record["status"] = "failed"
@@ -218,6 +228,8 @@ def main() -> int:
     parser.add_argument("--dust-timeout", type=int, default=180)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--allow-review", action="store_true",
+                        help="fall back to core review frames when instax detection is low-confidence")
     args = parser.parse_args()
     args.modes = [m.strip() for m in args.modes.split(",") if m.strip() in MODES]
 
