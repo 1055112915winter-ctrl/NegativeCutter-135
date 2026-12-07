@@ -207,6 +207,8 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--stage-dir", type=Path, default=Path("/tmp/nc_polaroid_batch"))
+    parser.add_argument("--manifest", type=Path, default=None,
+                        help="manifest path; shard workers use distinct files")
     parser.add_argument("--modes", default="photo,card")
     parser.add_argument("--sensitivity", type=int, default=30)
     parser.add_argument("--quality", type=int, default=95)
@@ -231,7 +233,7 @@ def main() -> int:
     out_root.mkdir(parents=True, exist_ok=True)
     for label in MODES.values():
         (out_root / label).mkdir(exist_ok=True)
-    manifest_path = out_root / "manifest.json"
+    manifest_path = args.manifest or (out_root / "manifest.json")
     manifest = {"generatedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 "engine": str(args.engine), "settings": {
                     "modes": args.modes, "sensitivity": args.sensitivity,
