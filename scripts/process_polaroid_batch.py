@@ -118,7 +118,8 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
             _write_json(detection_path, detection)
     record["cards"] = int(detection.get("frameCount") or len(detection.get("frames") or []))
     record["detectionSeconds"] = detection.get("debug", {}).get("elapsedSeconds")
-    if detection.get("error") or not detection.get("frames"):
+    if not detection.get("frames") or (
+            detection.get("error") and not args.allow_review):
         record["status"] = "failed"
         record["errors"].append(
             detection.get("error") or "no frames detected")
