@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 FilmCrop 缩略图分析 - 兼容 CLI 入口
-版本: v2.4.7 - 核心算法已提取到 filmcrop 包
+版本: v2.5.0 - 核心算法已提取到 filmcrop 包
 
 向后兼容原有命令行接口：
     python3 detect_thumb.py <thumb_path> [--frames N] [--cleanup-scale X.X] [--original <path>]
@@ -201,7 +201,7 @@ def _dust_error(message, code="ENGINE_LOAD_FAILED"):
 
 
 def _dust_remove_cli(args):
-    """--dust-remove: detect dust spots and TELEA-repair them; JSON on stdout."""
+    """--dust-remove: repair optional stripes and dust; JSON on stdout."""
     from negativecutter_core import dust as dust_mod
 
     missing = [name for name in ("input", "output") if getattr(args, name) is None]
@@ -212,19 +212,48 @@ def _dust_remove_cli(args):
     t0 = time.time()
     try:
         img = dust_mod.imread_any(args.input)
-        result = dust_mod.detect_spots(
-            img, sensitivity=args.sensitivity,
-            min_area=args.min_area, max_bbox=args.max_size, dilate=args.dilate,
-        )
-        repaired = (
-            dust_mod.repair_image(img, result.mask, radius=args.radius)
-            if result.spots else img
-        )
-        spot_count = len(result.spots)
-        masked_pixels = int(result.mask.sum())
-        # Free the full-image mask (hundreds of MB at 200MP) before encoding
-        # the output; imencode needs its own large buffer on top of the image.
-        del result
+        repaired = img
+        stripe_bands = 0
+        stripe_pixels = 0
+        if args.stripes:
+            stripes = dust_mod.detect_stripes(
+                img, sensitivity=args.sensitivity,
+                min_len=args.stripe_min_len, max_width=args.stripe_max_width,
+            )
+            if stripes.bands:
+                repaired = dust_mod.repair_stripes(repaired, stripes.mask)
+            stripe_bands = len(stripes.bands)
+            stripe_pixels = int(stripes.mask.sum())
+            del stripes
+        tilted_bands = 0
+        tilted_pixels = 0
+        if getattr(args, "tilted_stripes", False):
+            from negativecutter_core import tilted_stripes as tilted_mod
+            tracks = tilted_mod.detect_tilted_stripes(
+                repaired,
+                min_dev=args.tilted_min_dev,
+                min_span_ratio=args.tilted_min_span_ratio,
+            )
+            if tracks:
+                repaired, tilted_mask = tilted_mod.repair_tilted_stripes(
+                    repaired, tracks, return_mask=True)
+                tilted_bands = len(tracks)
+                tilted_pixels = int(tilted_mask.sum())
+                del tilted_mask
+        spot_count = 0
+        masked_pixels = 0
+        if not getattr(args, "no_dust", False):
+            result = dust_mod.detect_spots(
+                repaired, sensitivity=args.sensitivity,
+                min_area=args.min_area, max_bbox=args.max_size, dilate=args.dilate,
+            )
+            if result.spots:
+                repaired = dust_mod.repair_image(repaired, result.mask, radius=args.radius)
+            spot_count = len(result.spots)
+            masked_pixels = int(result.mask.sum())
+            # Free the full-image mask before encoding the output; imencode
+            # needs its own large buffer on top of the image.
+            del result
         dust_mod.write_image(args.output, repaired)
     except dust_mod.DustCancelledError as exc:  # not cancellable from CLI, defensive
         return _dust_error(exc, "ENGINE_LOAD_FAILED")
@@ -236,6 +265,10 @@ def _dust_remove_cli(args):
         "outputPath": str(args.output),
         "spotCount": spot_count,
         "maskedPixels": masked_pixels,
+        "stripeBands": stripe_bands,
+        "stripePixels": stripe_pixels,
+        "tiltedStripeBands": tilted_bands,
+        "tiltedStripePixels": tilted_pixels,
         "elapsedSec": round(time.time() - t0, 2),
     }, separators=(",", ":")))
     return 0
@@ -279,6 +312,17 @@ def main():
         parser.add_argument("--max-size", dest="max_size", type=int, default=40)
         parser.add_argument("--dilate", type=int, default=1)
         parser.add_argument("--radius", type=int, default=3)
+        parser.add_argument("--stripes", action="store_true",
+                            help="also detect and repair vertical scanner stripes")
+        parser.add_argument("--no-dust", dest="no_dust", action="store_true",
+                            help="skip dust detection when only stripe repair is requested")
+        parser.add_argument("--stripe-min-len", dest="stripe_min_len", type=int, default=250)
+        parser.add_argument("--stripe-max-width", dest="stripe_max_width", type=int, default=8)
+        parser.add_argument("--tilted-stripes", dest="tilted_stripes", action="store_true",
+                            help="also detect and repair tilted/coloured scanner stripes")
+        parser.add_argument("--tilted-min-dev", dest="tilted_min_dev", type=float, default=4.5)
+        parser.add_argument("--tilted-min-span-ratio", dest="tilted_min_span_ratio",
+                            type=float, default=0.15)
         try:
             args = parser.parse_args(sys.argv[1:])
         except SystemExit:
