@@ -231,8 +231,8 @@ def main() -> int:
         sources = sources[:args.limit]
     out_root = args.output_dir
     out_root.mkdir(parents=True, exist_ok=True)
-    for label in MODES.values():
-        (out_root / label).mkdir(exist_ok=True)
+    for mode in args.modes:
+        (out_root / MODES[mode]).mkdir(exist_ok=True)
     manifest_path = args.manifest or (out_root / "manifest.json")
     manifest = {"generatedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 "engine": str(args.engine), "settings": {
