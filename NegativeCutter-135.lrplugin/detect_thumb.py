@@ -263,6 +263,7 @@ def _dust_remove_cli(args):
                 min_area=args.min_area, max_bbox=args.max_size, dilate=args.dilate,
                 protect_ring_std=args.protect_ring_std,
                 dark_boost=args.dark_boost,
+                dark_threshold_scale=args.dark_threshold_scale,
             )
             if result.spots:
                 repaired = dust_mod.repair_image(repaired, result.mask, radius=args.radius)
@@ -359,6 +360,9 @@ def main():
         parser.add_argument("--no-dark-boost", dest="dark_boost",
                             action="store_false",
                             help="disable the low-threshold pass on dark flat areas")
+        parser.add_argument("--dark-threshold-scale", dest="dark_threshold_scale",
+                            type=float, default=0.45,
+                            help="threshold scale for dark flat areas")
         parser.add_argument("--hairs", action="store_true",
                             help="also detect and repair soft dust hairs/scratches")
         try:

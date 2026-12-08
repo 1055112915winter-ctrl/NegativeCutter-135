@@ -80,11 +80,14 @@ def _detect(engine: Path, source: Path, timeout: int):
 
 
 def _dust(engine: Path, crop: Path, output: Path, sensitivity: int,
-          timeout: int):
+          timeout: int, protect_ring_std: float,
+          dark_threshold_scale: float):
     return _run_json(
         [str(engine), "--dust-remove", "--input", str(crop),
          "--output", str(output), "--stripes",
-         "--sensitivity", str(sensitivity)],
+         "--sensitivity", str(sensitivity),
+         "--protect-ring-std", str(protect_ring_std),
+         "--dark-threshold-scale", str(dark_threshold_scale)],
         timeout,
     )
 
@@ -150,8 +153,10 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
             crop_path = Path(crop_path)
             dusted = dust_dir / crop_path.name
             try:
-                dust_report, _ = _dust(engine, crop_path, dusted,
-                                       args.sensitivity, args.dust_timeout)
+                dust_report, _ = _dust(
+                    engine, crop_path, dusted, args.sensitivity,
+                    args.dust_timeout, args.protect_ring_std,
+                    args.dark_threshold_scale)
             except Exception as exc:
                 record["errors"].append(f"{mode}/{crop_path.name}: dust: {exc}")
                 continue
@@ -162,31 +167,57 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
 
             tracks = []
             lama_chunks = 0
+            tilted_pixels = 0
+            classical_tracks = 0
+            extra_spots = 0
             hair_count = 0
             hair_pixels = 0
             try:
                 array = dust.imread_any(dusted)
+                extra = 0
+                for _ in range(max(0, args.dust_passes - 1)):
+                    again = dust.detect_spots(
+                        array, sensitivity=args.sensitivity,
+                        protect_ring_std=args.protect_ring_std,
+                        dark_threshold_scale=args.dark_threshold_scale)
+                    if not again.spots:
+                        break
+                    dust.repair_image(array, again.mask)
+                    extra += len(again.spots)
+                extra_spots = extra
+                if extra:
+                    dust.write_image(dusted, array)
                 tracks = tilted_stripes.detect_tilted_stripes(
                     array,
                     min_dev=args.tilted_min_dev,
                     min_span_ratio=args.tilted_min_span_ratio,
                 )
-                if tracks:
+                flat_tracks, busy_tracks = _split_tracks(
+                    array, tracks, args.lama_flat_range)
+                if flat_tracks:
+                    for track in flat_tracks:
+                        array, tmask = tilted_stripes.repair_tilted_stripes(
+                            array, [track],
+                            band_halfwidth=max(5, int(track.width) // 2 + 5),
+                            return_mask=True)
+                        tilted_pixels += int(tmask.sum())
+                        del tmask
+                    classical_tracks += len(flat_tracks)
+                if busy_tracks:
                     if lama is not None and array.dtype == np.uint8:
-                        line_mask = _tilted_line_mask(array, tracks)
-                        lama_chunks, tilted_pixels = _lama_repair_mask(
+                        line_mask = _tilted_line_mask(array, busy_tracks)
+                        chunks, busy_pixels = _lama_repair_mask(
                             array, line_mask, lama, chunk=args.lama_chunk)
-                        dust.write_image(dusted, array)
+                        lama_chunks += chunks
+                        tilted_pixels += busy_pixels
                         del line_mask
                     else:
-                        array, tilted_mask = \
-                            tilted_stripes.repair_tilted_stripes(
-                                array, tracks, return_mask=True)
-                        dust.write_image(dusted, array)
-                        tilted_pixels = int(tilted_mask.sum())
-                        del tilted_mask
-                else:
-                    tilted_pixels = 0
+                        array, tmask = tilted_stripes.repair_tilted_stripes(
+                            array, busy_tracks, return_mask=True)
+                        tilted_pixels += int(tmask.sum())
+                        del tmask
+                if tracks or extra:
+                    dust.write_image(dusted, array)
                 if args.hairs:
                     from negativecutter_core import hairs as hairs_mod
                     hair_result = hairs_mod.detect_hairs(array)
@@ -222,7 +253,9 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
                 "stripePixels": dust_report.get("stripePixels"),
                 "tiltedBands": len(tracks),
                 "tiltedPixels": tilted_pixels,
+                "classicalTracks": classical_tracks,
                 "lamaChunks": lama_chunks,
+                "extraSpots": extra_spots,
                 "hairCount": hair_count,
                 "hairPixels": hair_pixels,
             })
@@ -337,6 +370,28 @@ def _lama_repair_mask(array, mask, lama, chunk=1024):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def _split_tracks(array, tracks, flat_range):
+    """Split tracks into flat backgrounds (classical) and busy (LaMa)."""
+    if not tracks:
+        return [], []
+    bgr8, _ = dust.to_bgr8(array)
+    gray = cv2.cvtColor(bgr8, cv2.COLOR_BGR2GRAY)
+    window = np.ones((65, 65), np.uint8)
+    spread = cv2.dilate(gray, window) - cv2.erode(gray, window)
+    flat, busy = [], []
+    for track in tracks:
+        y0, y1 = max(0, int(track.y0)), min(gray.shape[0], int(track.y1))
+        vals = []
+        for y in range(y0, y1, 32):
+            x = int(round(track.slope * y + track.intercept))
+            a, b = max(0, x - 30), min(gray.shape[1], x + 31)
+            if b > a:
+                vals.append(float(spread[y, a:b].mean()))
+        level = float(np.median(vals)) if vals else 0.0
+        (flat if level < flat_range else busy).append(track)
+    return flat, busy
+
+
 def _safe_name(name: str) -> str:
     return "".join(c if c.isalnum() or c in "-_." else "_" for c in name)
 
@@ -366,6 +421,14 @@ def main() -> int:
                         help="interpreter with torch + simple-lama-inpainting")
     parser.add_argument("--lama-chunk", type=int, default=1024,
                         help="row chunk for LaMa line repair")
+    parser.add_argument("--lama-flat-range", type=float, default=22.0,
+                        help="tracks with a smaller 65px local range use classical fill")
+    parser.add_argument("--dust-passes", type=int, default=1,
+                        help="spot detection passes over the crop")
+    parser.add_argument("--protect-ring-std", type=float, default=6.0,
+                        help="texture protection threshold (8-bit std)")
+    parser.add_argument("--dark-threshold-scale", type=float, default=0.45,
+                        help="threshold scale for dark flat areas")
     parser.add_argument("--allow-review", action="store_true",
                         help="fall back to core review frames when instax detection is low-confidence")
     args = parser.parse_args()
@@ -393,6 +456,10 @@ def main() -> int:
                     "lamaLines": args.lama_lines,
                     "lamaPython": args.lama_python,
                     "lamaChunk": args.lama_chunk,
+                    "lamaFlatRange": args.lama_flat_range,
+                    "dustPasses": args.dust_passes,
+                    "protectRingStd": args.protect_ring_std,
+                    "darkThresholdScale": args.dark_threshold_scale,
                 }, "sources": []}
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text())
