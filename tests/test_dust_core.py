@@ -232,6 +232,48 @@ class IoTest(unittest.TestCase):
             dust.imread_any("/nonexistent/definitely-missing.tif")
 
 
+class AdaptiveDustTest(unittest.TestCase):
+    def test_filter_textured_rejects_components_on_texture(self):
+        gray = np.full((200, 200), 120, np.uint8)
+        cv2.circle(gray, (50, 50), 3, 255, -1)
+        yy, xx = np.mgrid[0:200, 0:200]
+        weave = (120 + 25 * np.sin(xx / 1.3) * np.sin(yy / 1.3)).clip(0, 255)
+        gray[100:200, 100:200] = weave[100:200, 100:200].astype(np.uint8)
+        cv2.circle(gray, (150, 150), 3, 255, -1)
+        mask = np.zeros_like(gray)
+        mask[47:54, 47:54] = 1
+        mask[147:154, 147:154] = 1
+
+        filtered = dust.filter_textured(mask, gray, 6.0)
+
+        self.assertEqual(int(filtered[50, 50]), 1)
+        self.assertEqual(int(filtered[150, 150]), 0)
+
+    def test_dark_flat_boost_finds_faint_dust(self):
+        img = np.zeros((400, 600, 3), np.uint8)
+        img[:, :, 0] = 26
+        img[:, :, 1] = 30
+        img[:, :, 2] = 34
+        cv2.circle(img, (100, 100), 3, (40, 44, 48), -1)
+
+        found = dust.detect_spots(img, sensitivity=30)
+        hits = [(s.x, s.y) for s in found.spots]
+        self.assertTrue(any(abs(x - 100) <= 4 and abs(y - 100) <= 4
+                            for x, y in hits), hits)
+
+        plain = dust.detect_spots(img, sensitivity=30, dark_boost=False)
+        self.assertFalse(any(abs(s.x - 100) <= 4 and abs(s.y - 100) <= 4
+                             for s in plain.spots))
+
+    def test_dark_boost_leaves_bright_background_alone(self):
+        img = _gradient(h=400, w=600, value=150)
+        cv2.circle(img, (100, 100), 3, (162, 152, 172), -1)
+        found = dust.detect_spots(img, sensitivity=30)
+        self.assertFalse(any(abs(s.x - 100) <= 4 and abs(s.y - 100) <= 4
+                             for s in found.spots),
+                         [(s.x, s.y) for s in found.spots])
+
+
 class HairTest(unittest.TestCase):
     def test_soft_hair_on_dark_background_is_removed(self):
         img = np.full((600, 600, 3), 40, np.uint8)

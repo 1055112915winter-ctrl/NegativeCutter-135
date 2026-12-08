@@ -235,6 +235,9 @@ def _dust_remove_cli(args):
                 min_span_ratio=args.tilted_min_span_ratio,
                 max_width=args.tilted_max_width,
                 max_step=args.tilted_max_step,
+                min_strength=args.tilted_min_strength,
+                step_level=args.tilted_step_level,
+                max_step_bad_ratio=args.tilted_max_step_bad_ratio,
             )
             if tracks:
                 repaired, tilted_mask = tilted_mod.repair_tilted_stripes(
@@ -258,6 +261,8 @@ def _dust_remove_cli(args):
             result = dust_mod.detect_spots(
                 repaired, sensitivity=args.sensitivity,
                 min_area=args.min_area, max_bbox=args.max_size, dilate=args.dilate,
+                protect_ring_std=args.protect_ring_std,
+                dark_boost=args.dark_boost,
             )
             if result.spots:
                 repaired = dust_mod.repair_image(repaired, result.mask, radius=args.radius)
@@ -341,6 +346,19 @@ def main():
                             type=int, default=40)
         parser.add_argument("--tilted-max-step", dest="tilted_max_step",
                             type=float, default=25.0)
+        parser.add_argument("--tilted-min-strength", dest="tilted_min_strength",
+                            type=float, default=7.5)
+        parser.add_argument("--tilted-step-level", dest="tilted_step_level",
+                            type=float, default=12.0)
+        parser.add_argument("--tilted-max-step-bad-ratio",
+                            dest="tilted_max_step_bad_ratio",
+                            type=float, default=0.4)
+        parser.add_argument("--protect-ring-std", dest="protect_ring_std",
+                            type=float, default=6.0,
+                            help="skip spots whose surrounding ring is more textured (8-bit std)")
+        parser.add_argument("--no-dark-boost", dest="dark_boost",
+                            action="store_false",
+                            help="disable the low-threshold pass on dark flat areas")
         parser.add_argument("--hairs", action="store_true",
                             help="also detect and repair soft dust hairs/scratches")
         try:

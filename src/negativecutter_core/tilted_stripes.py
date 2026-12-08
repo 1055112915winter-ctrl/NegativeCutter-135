@@ -80,7 +80,9 @@ def _peak_width(dev, x, threshold):
 
 
 def _track_channel(excess, luma, min_dev, min_span, max_slope, max_width,
-                   max_step, seg_rows, link, is_cancelled=None):
+                   max_step, seg_rows, link, is_cancelled=None,
+                   min_strength=0.0, step_level=12.0,
+                   max_step_bad_ratio=1.0):
     height, width = excess.shape
     tracks = []
     thr = max(2.0, 0.5 * min_dev)
@@ -133,7 +135,8 @@ def _track_channel(excess, luma, min_dev, min_span, max_slope, max_width,
         strengths = np.array([abs(p[2]) for p in points])
         if max(ys) - min(ys) < min_span or len(points) < 5:
             continue
-        if float(np.median(strengths)) < min_dev:
+        strength = float(np.median(strengths))
+        if strength < min_dev or strength < min_strength:
             continue
         slope, intercept = np.polyfit(ys, [p[1] for p in points], 1)
         if abs(slope) > max_slope:
@@ -162,11 +165,30 @@ def _track_channel(excess, luma, min_dev, min_span, max_slope, max_width,
             step = abs(float(lcol[lx0:lx1].mean()) - float(lcol[rx0:rx1].mean()))
             if step > max_step:
                 continue
+        # Content check along the whole span: a scanner stripe runs on a
+        # locally calm background, while water streaks and photo edges keep
+        # producing large left/right steps wherever they cross structure.
+        bad = measured = 0
+        for (yc, x, _dev) in points:
+            ry0 = max(0, int(yc) - seg_rows // 2)
+            ry1 = min(height, int(yc) + seg_rows // 2)
+            sx0, sx1 = max(0, x - 40), max(0, x - 12)
+            tx0, tx1 = min(width, x + 13), min(width, x + 41)
+            if sx1 <= sx0 or tx1 <= tx0:
+                continue
+            row = luma[ry0:ry1]
+            row_step = abs(float(row[:, sx0:sx1].mean())
+                           - float(row[:, tx0:tx1].mean()))
+            measured += 1
+            if row_step > step_level:
+                bad += 1
+        if measured and bad / measured > max_step_bad_ratio:
+            continue
         out.append(TiltedStripe(
             slope=float(slope), intercept=float(intercept),
             y0=int(ys.min()), y1=int(ys.max()),
             width=stripe_width,
-            strength=float(np.median(strengths)),
+            strength=strength,
             channel="",
         ))
     return out
@@ -190,6 +212,8 @@ def _dedupe(stripes, width):
 def detect_tilted_stripes(img, *, min_dev=4.5, min_span=None,
                           min_span_ratio=0.15, max_slope=0.03,
                           max_width=40, max_step=25.0,
+                          min_strength=7.5, step_level=12.0,
+                          max_step_bad_ratio=0.4,
                           max_tracks=24, is_cancelled=None):
     """Find faint coloured stripes that drift across columns.
 
@@ -198,8 +222,14 @@ def detect_tilted_stripes(img, *, min_dev=4.5, min_span=None,
     per row, so the default 0.03 accepts lines tilted up to about 1.7 degrees.
     ``max_width`` and ``max_step`` reject broad plateaus and photo/border
     luminance steps: a real stripe is narrower and sits on a locally flat
-    background.  Raise ``max_step`` only when repairing a line that genuinely
-    crosses a hard content edge.
+    background.  ``min_strength`` requires a clearly visible line instead of
+    a marginal chroma ripple; ``max_step_bad_ratio`` additionally rejects a
+    track when more than that fraction of its span shows a left/right step
+    above ``step_level`` (water streaks, fabric and other busy content).
+    Repairing is destructive on textured content, so these gates are
+    deliberately strict: a missed faint line is preferable to eaten detail.
+    Raise ``max_step`` only when repairing a line that genuinely crosses a
+    hard content edge.
     """
     if img.ndim != 3 or img.shape[2] < 3:
         return []
@@ -215,24 +245,32 @@ def detect_tilted_stripes(img, *, min_dev=4.5, min_span=None,
         excess = _excess(bgr8, channel)
         for stripe in _track_channel(
                 excess, luma, min_dev, min_span, max_slope,
-                max_width, max_step, _SEG_ROWS, _LINK_PX, is_cancelled):
+                max_width, max_step, _SEG_ROWS, _LINK_PX, is_cancelled,
+                min_strength=min_strength, step_level=step_level,
+                max_step_bad_ratio=max_step_bad_ratio):
             stripe.channel = channel
             found.append(stripe)
     return _dedupe(found, width)[:max_tracks]
 
 
-def repair_tilted_stripes(img, stripes, *, band_halfwidth=5,
+def repair_tilted_stripes(img, stripes, *, band_halfwidth=None,
                           chunk_rows=512, is_cancelled=None,
                           return_mask=False):
     """Repair tracked stripes in place with ``dust.repair_stripes``.
 
     Each stripe is processed in row chunks with a narrow mask following its
     trajectory, so the repair corridor stays local and the row-evidence
-    checks in ``repair_stripes`` remain effective.
+    checks in ``repair_stripes`` remain effective.  ``band_halfwidth=None``
+    derives the band from the detected stripe width; the repair is further
+    clipped to the hinted band and takes its anchors one pixel outside it,
+    so patterned content next to a real line is not flattened.
     """
     height, width = img.shape[:2]
     union = np.zeros((height, width), np.uint8) if return_mask else None
     for stripe in stripes:
+        half = band_halfwidth
+        if half is None:
+            half = max(2, int(stripe.width) // 2 + 1)
         y0 = max(0, int(stripe.y0) - chunk_rows // 2)
         y1 = min(height, int(stripe.y1) + chunk_rows // 2)
         for start in range(y0, y1, chunk_rows):
@@ -243,8 +281,10 @@ def repair_tilted_stripes(img, stripes, *, band_halfwidth=5,
             for y in range(start, end):
                 x = int(round(stripe.slope * y + stripe.intercept))
                 mask[y - start,
-                     max(0, x - band_halfwidth):min(width, x + band_halfwidth + 1)] = 1
+                     max(0, x - half):min(width, x + half + 1)] = 1
             if return_mask:
                 union[start:end] |= mask
-            dust.repair_stripes(img[start:end], mask, is_cancelled=is_cancelled)
+            dust.repair_stripes(
+                img[start:end], mask, is_cancelled=is_cancelled,
+                anchor_gap=0, anchor_width=1, narrow_mode=True)
     return (img, union) if return_mask else img

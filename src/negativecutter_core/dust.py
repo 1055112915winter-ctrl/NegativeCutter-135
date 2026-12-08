@@ -182,7 +182,63 @@ def _check_cancel(is_cancelled):
         raise DustCancelledError()
 
 
+DARK_WINDOW = 15
+RING_PAD = 8
+
+
+def _local_mean_std(gray, window=DARK_WINDOW):
+    g = gray.astype(np.float32)
+    mean = cv2.blur(g, (window, window))
+    square = cv2.blur(g * g, (window, window))
+    return mean, np.sqrt(np.maximum(square - mean * mean, 0))
+
+
+def filter_textured(mask, gray, max_ring_std):
+    """Drop components whose surrounding ring is textured.
+
+    A dust speck sits on a locally calm background; water shimmer, fabric
+    weave and eye/eyebrow detail produce the same small top-hat peaks but are
+    embedded in busy surroundings.  The ring is the bbox grown by RING_PAD
+    minus the bbox itself, so the component cannot mask its own context.
+    """
+    if max_ring_std is None or not mask.any():
+        return mask
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    if n <= 1:
+        return mask
+    g = gray.astype(np.float64)
+    integral = cv2.integral(g)
+    integral_sq = cv2.integral(g * g)
+    h_img, w_img = gray.shape
+    keep = np.zeros(n, bool)
+    for i in range(1, n):
+        x, y, w, h = (int(stats[i, 0]), int(stats[i, 1]),
+                      int(stats[i, 2]), int(stats[i, 3]))
+        x0, y0 = max(0, x - RING_PAD), max(0, y - RING_PAD)
+        x1, y1 = min(w_img, x + w + RING_PAD), min(h_img, y + h + RING_PAD)
+        outer = (x1 - x0) * (y1 - y0)
+        inner = w * h
+        if outer <= inner:
+            continue
+        sum_o = integral[y1, x1] - integral[y0, x1] \
+            - integral[y1, x0] + integral[y0, x0]
+        sq_o = integral_sq[y1, x1] - integral_sq[y0, x1] \
+            - integral_sq[y1, x0] + integral_sq[y0, x0]
+        sum_i = integral[y + h, x + w] - integral[y, x + w] \
+            - integral[y + h, x] + integral[y, x]
+        sq_i = integral_sq[y + h, x + w] - integral_sq[y, x + w] \
+            - integral_sq[y + h, x] + integral_sq[y, x]
+        mean = (sum_o - sum_i) / (outer - inner)
+        var = (sq_o - sq_i) / (outer - inner) - mean * mean
+        if np.sqrt(max(var, 0.0)) <= max_ring_std:
+            keep[i] = True
+    return keep[labels].astype(np.uint8) if keep.any() else np.zeros_like(mask)
+
+
 def detect_spots(img, sensitivity=30, min_area=3, max_bbox=40, dilate=1,
+                 protect_ring_std=6.0, dark_boost=True,
+                 dark_max_mean=70.0, dark_max_std=6.0,
+                 dark_threshold_scale=0.45,
                  on_progress=None, is_cancelled=None):
     """Tile-scan the whole image; return a DustResult with a merged full mask.
 
@@ -191,6 +247,12 @@ def detect_spots(img, sensitivity=30, min_area=3, max_bbox=40, dilate=1,
     stable identity (no double counting at seams). uint8/uint16 inputs are
     converted to the 8-bit detection view per tile, so no full-image copy
     is ever allocated (matters at 200+ megapixels).
+
+    Region-adaptive behaviour: components whose surrounding ring is textured
+    (water shimmer, fabric, eye detail) are protected via ``protect_ring_std``
+    (8-bit gray levels; ``None`` disables protection), while dark, flat areas
+    get an extra low-threshold pass (``dark_boost``), because faint scan dust
+    there sits far below the global threshold without risking content.
     """
     if img.dtype in (np.uint8, np.uint16):
         src = img  # to_bgr8 is exact per tile for these depths
@@ -212,8 +274,20 @@ def detect_spots(img, sensitivity=30, min_area=3, max_bbox=40, dilate=1,
             px0, px1 = max(0, x0 - TILE_MARGIN), min(W, x1 + TILE_MARGIN)
             tile8, _ = to_bgr8(src[py0:py1, px0:px1])
             m = detect_mask(tile8, thr)
+            gray = None
+            if dark_boost:
+                gray = cv2.cvtColor(tile8, cv2.COLOR_BGR2GRAY)
+                mean, std = _local_mean_std(gray)
+                dark_flat = (mean <= dark_max_mean) & (std <= dark_max_std)
+                if dark_flat.any():
+                    low = detect_mask(tile8, thr * dark_threshold_scale)
+                    m |= (low & dark_flat.astype(np.uint8))
             m = filter_mask(m, min_area, max_bbox)
-            if m is not None:
+            if m is not None and protect_ring_std is not None:
+                if gray is None:
+                    gray = cv2.cvtColor(tile8, cv2.COLOR_BGR2GRAY)
+                m = filter_textured(m, gray, protect_ring_std)
+            if m is not None and m.any():
                 inner = (slice(y0 - py0, y1 - py0), slice(x0 - px0, x1 - px0))
                 full[y0:y1, x0:x1] |= m[inner]
             done += 1
@@ -495,7 +569,8 @@ def detect_stripes(img, sensitivity=30, min_len=250, max_width=8,
                         sensitivity=int(sensitivity), mask=full, bands=bands_out)
 
 
-def repair_stripes(img, mask, on_progress=None, is_cancelled=None):
+def repair_stripes(img, mask, on_progress=None, is_cancelled=None, *,
+                   anchor_gap=2, anchor_width=4, narrow_mode=False):
     """Fill vertical stripe pixels in place; returns img for convenience.
 
     The detected mask is a spatial hint, not a hard repair boundary. Within
@@ -510,6 +585,11 @@ def repair_stripes(img, mask, on_progress=None, is_cancelled=None):
     few columns away from the repaired run, rather than its immediate (and
     often still polluted) neighbours. Runs in the native dtype, so 16-bit
     depth and a BGRA alpha channel survive untouched.
+
+    ``narrow_mode`` repairs the hinted band directly and judges each row
+    against its immediate neighbours, which keeps tilted-stripe repair from
+    flattening pattern.  The default preserves the wide-shoulder behaviour
+    of the vertical scanner-stripe channel.
     """
     H, W = mask.shape
     ch = 1 if img.ndim == 2 else min(img.shape[2], 3)
@@ -518,8 +598,6 @@ def repair_stripes(img, mask, on_progress=None, is_cancelled=None):
         np.concatenate(([False], col_has, [False])).astype(np.int8)))
     spans = edges.reshape(-1, 2)
     total = len(spans)
-    anchor_gap = 2
-    anchor_width = 4
     for done, (b0, b1) in enumerate(spans, start=1):
         _check_cancel(is_cancelled)
         b0, b1 = int(b0), int(b1)
@@ -618,29 +696,43 @@ def repair_stripes(img, mask, on_progress=None, is_cancelled=None):
         for ri, y in enumerate(row_ids):
             if ri % 256 == 0:
                 _check_cancel(is_cancelled)
-            expanded = hint[ri].copy()
-            hot_edges = np.flatnonzero(np.diff(np.concatenate(
-                ([False], hot[ri], [False])).astype(np.int8)))
-            best_run = None
-            best_score = -np.inf
-            for h0, h1 in hot_edges.reshape(-1, 2):
-                touching = hint[ri, h0:h1].any()
-                peak = float(signed[ri, h0:h1].max())
-                # A drifting line can lose contact with its fixed-column
-                # hint. Permit a detached run only when its peak is supported
-                # by the band's overall strength; slight preference for a
-                # touching run suppresses unrelated texture in the corridor.
-                if not touching and peak < detached_min:
+            hint_cols = np.flatnonzero(hint[ri])
+            if narrow_mode:
+                # Narrow mode: follow the hinted trajectory directly and
+                # judge each row against its immediate neighbours. A content
+                # boundary shifts the corridor-wide baseline used by the
+                # detector, which would otherwise leave unrepaired dashes in
+                # an otherwise continuous line.
+                if hint_cols.size == 0:
                     continue
-                score = peak * (1.25 if touching else 1.0)
-                if score > best_score:
-                    best_score = score
-                    best_run = (h0, h1)
-            if best_run is not None:
-                expanded[best_run[0]:best_run[1]] = True
-            run_edges = np.flatnonzero(np.diff(np.concatenate(
-                ([False], expanded, [False])).astype(np.int8)))
-            for s0, s1 in run_edges.reshape(-1, 2):
+                runs = [(int(hint_cols[0]), int(hint_cols[-1]) + 1)]
+            else:
+                expanded = hint[ri].copy()
+                hot_edges = np.flatnonzero(np.diff(np.concatenate(
+                    ([False], hot[ri], [False])).astype(np.int8)))
+                best_run = None
+                best_score = -np.inf
+                for h0, h1 in hot_edges.reshape(-1, 2):
+                    touching = hint[ri, h0:h1].any()
+                    peak = float(signed[ri, h0:h1].max())
+                    # A drifting line can lose contact with its fixed-column
+                    # hint. Permit a detached run only when its peak is
+                    # supported by the band's overall strength; a slight
+                    # preference for a touching run suppresses unrelated
+                    # texture in the corridor.
+                    if not touching and peak < detached_min:
+                        continue
+                    score = peak * (1.25 if touching else 1.0)
+                    if score > best_score:
+                        best_score = score
+                        best_run = (h0, h1)
+                if best_run is not None:
+                    expanded[best_run[0]:best_run[1]] = True
+                run_edges = np.flatnonzero(np.diff(np.concatenate(
+                    ([False], expanded, [False])).astype(np.int8)))
+                runs = [tuple(int(v) for v in pair)
+                        for pair in run_edges.reshape(-1, 2)]
+            for s0, s1 in runs:
                 x0, x1 = c0 + int(s0), c0 + int(s1)
                 al0 = max(a0, x0 - anchor_gap - anchor_width)
                 al1 = max(a0, x0 - anchor_gap)
@@ -661,6 +753,11 @@ def repair_stripes(img, mask, on_progress=None, is_cancelled=None):
                 fill = lv * (1 - rt) + rv * rt if img.ndim == 2 \
                     else lv[None, :] * (1 - rt)[:, None] \
                     + rv[None, :] * rt[:, None]
+                if narrow_mode:
+                    band = source[ri, s0:s1]
+                    if float(np.max(np.abs(band - fill))) < max(
+                            1.5 * value_scale, 0.35 * band_amplitude):
+                        continue  # no line left in this row: keep content
                 if img.dtype.kind in "iu":
                     fill = np.rint(fill).clip(0, np.iinfo(img.dtype).max)
                 if img.ndim == 2:

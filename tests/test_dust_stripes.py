@@ -265,8 +265,8 @@ def _tilted(img, slope, intercept, channel, delta, width=3, y0=0, y1=None):
 class TiltedStripeTest(unittest.TestCase):
     def test_detects_tilted_green_and_red_lines(self):
         img = _gradient(1200, 1600)
-        _tilted(img, 0.02, 300, 1, 12)     # green
-        _tilted(img, -0.015, 1150, 2, 10)  # red
+        _tilted(img, 0.02, 300, 1, 16)     # green
+        _tilted(img, -0.015, 1150, 2, 16)  # red
 
         tracks = tilted_stripes.detect_tilted_stripes(
             img, min_dev=4.0, min_span=400)
@@ -315,7 +315,7 @@ class TiltedStripeTest(unittest.TestCase):
         img = _gradient(1200, 1600)
         img[:, 1100:] = 245          # white card border
         img[:, 1098:1100, 0] = 220   # coloured fringe at the junction
-        _tilted(img, 0.02, 300, 1, 12)
+        _tilted(img, 0.02, 300, 1, 16)
 
         tracks = tilted_stripes.detect_tilted_stripes(
             img, min_dev=4.0, min_span=400)
@@ -324,6 +324,72 @@ class TiltedStripeTest(unittest.TestCase):
             abs(t.intercept + t.slope * 600 - 1099) < 20 for t in tracks), tracks)
         self.assertTrue(any(
             abs(t.slope - 0.02) < 0.004 for t in tracks), tracks)
+
+
+class TiltedStripeGateTest(unittest.TestCase):
+    def test_faint_tilted_line_is_rejected_by_strength_gate(self):
+        img = _gradient(1200, 1600)
+        _tilted(img, 0.02, 300, 1, 10)
+        _tilted(img, -0.015, 1150, 2, 14)
+
+        tracks = tilted_stripes.detect_tilted_stripes(
+            img, min_dev=4.0, min_span=400)
+        self.assertFalse(any(
+            abs(t.slope - 0.02) < 0.004 and abs(t.intercept - 300) < 18
+            for t in tracks), tracks)
+        self.assertTrue(any(abs(t.slope + 0.015) < 0.004 for t in tracks),
+                        tracks)
+
+        relaxed = tilted_stripes.detect_tilted_stripes(
+            img, min_dev=4.0, min_span=400, min_strength=0.0,
+            max_step_bad_ratio=1.0)
+        self.assertTrue(any(
+            abs(t.slope - 0.02) < 0.004 and abs(t.intercept - 300) < 18
+            for t in relaxed), relaxed)
+
+    def test_tilted_line_through_busy_content_is_rejected(self):
+        img = _gradient(1200, 1600)
+        for y0, y1 in ((100, 420), (760, 1120)):
+            for x in range(180, 700, 90):
+                img[y0:y1, x:x + 40] = np.clip(
+                    img[y0:y1, x:x + 40].astype(int) + 55, 0, 255)
+        _tilted(img, 0.02, 300, 1, 14)
+
+        tracks = tilted_stripes.detect_tilted_stripes(
+            img, min_dev=4.0, min_span=400)
+        self.assertFalse(any(
+            abs(t.slope - 0.02) < 0.004 and abs(t.intercept - 300) < 18
+            for t in tracks), tracks)
+
+        relaxed = tilted_stripes.detect_tilted_stripes(
+            img, min_dev=4.0, min_span=400, max_step_bad_ratio=1.0)
+        self.assertTrue(any(
+            abs(t.slope - 0.02) < 0.004 and abs(t.intercept - 300) < 18
+            for t in relaxed), relaxed)
+
+    def test_repair_keeps_pattern_next_to_tilted_line(self):
+        h, w = 900, 800
+        img = _gradient(h, w)
+        for y in range(0, h, 12):
+            for x in range(0, w, 12):
+                if ((x // 12) + (y // 12)) % 2 == 0:
+                    img[y:y + 12, x:x + 12, 1] = np.clip(
+                        img[y:y + 12, x:x + 12, 1].astype(int) + 40, 0, 255)
+        clean = img.copy()
+        _tilted(img, 0.0, 400, 1, 14, width=3)
+        stripe = tilted_stripes.TiltedStripe(
+            slope=0.0, intercept=400, y0=0, y1=h, width=3,
+            strength=14.0, channel="green")
+
+        out = tilted_stripes.repair_tilted_stripes(img.copy(), [stripe])
+
+        band = np.zeros((h, w), bool)
+        band[:, 397:404] = True
+        delta = np.abs(out[band].astype(int) - clean[band].astype(int))
+        self.assertLess(float(delta.max()), 8, "line not repaired")
+        outside = ~band
+        self.assertTrue(np.array_equal(out[outside], clean[outside]),
+                        "repair touched pixels outside the line band")
 
 
 if __name__ == "__main__":
