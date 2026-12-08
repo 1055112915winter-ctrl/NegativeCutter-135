@@ -191,6 +191,7 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
                     array,
                     min_dev=args.tilted_min_dev,
                     min_span_ratio=args.tilted_min_span_ratio,
+                    min_strength=args.tilted_min_strength,
                 )
                 flat_tracks, busy_tracks = _split_tracks(
                     array, tracks, args.lama_flat_range)
@@ -409,6 +410,7 @@ def main() -> int:
     parser.add_argument("--quality", type=int, default=95)
     parser.add_argument("--tilted-min-dev", type=float, default=4.5)
     parser.add_argument("--tilted-min-span-ratio", type=float, default=0.15)
+    parser.add_argument("--tilted-min-strength", type=float, default=7.5)
     parser.add_argument("--detect-timeout", type=int, default=600)
     parser.add_argument("--dust-timeout", type=int, default=180)
     parser.add_argument("--limit", type=int, default=0)
@@ -453,6 +455,7 @@ def main() -> int:
                     "quality": args.quality,
                     "tiltedMinDev": args.tilted_min_dev,
                     "tiltedMinSpanRatio": args.tilted_min_span_ratio,
+                    "tiltedMinStrength": args.tilted_min_strength,
                     "lamaLines": args.lama_lines,
                     "lamaPython": args.lama_python,
                     "lamaChunk": args.lama_chunk,
