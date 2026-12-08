@@ -8,7 +8,9 @@ Pipeline per scan:
   3. v2.5.0 engine: ``--dust-remove --stripes --sensitivity N`` repairs dust
      spots and vertical scanner stripes.
   4. ``negativecutter_core.tilted_stripes`` repairs tilted/coloured banding
-     that the fixed-column stripe pass cannot see.
+     that the fixed-column stripe pass cannot see. With ``--lama-lines`` the
+     detected line pixels are instead filled by LaMa inpainting, which keeps
+     patterned content intact (needs ``simple-lama-inpainting`` + torch).
   5. Final JPEG q95 with the source ICC profile.
 
 Each source is committed to ``manifest.json`` as soon as it finishes, so an
@@ -23,6 +25,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -31,6 +34,8 @@ for extra in (str(ROOT / "APP"), str(ROOT / "src")):
     if extra not in sys.path:
         sys.path.insert(0, extra)
 
+import cv2
+import numpy as np
 from PIL import Image
 
 from filmcrop.export import crop_and_save
@@ -85,7 +90,7 @@ def _dust(engine: Path, crop: Path, output: Path, sensitivity: int,
 
 
 def _process_source(source: Path, args, out_root: Path, stage_root: Path,
-                    engine: Path, icc, manifest: dict) -> dict:
+                    engine: Path, icc, manifest: dict, lama=None) -> dict:
     started = time.time()
     record = {
         "file": source.name,
@@ -156,6 +161,7 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
                 continue
 
             tracks = []
+            lama_chunks = 0
             hair_count = 0
             hair_pixels = 0
             try:
@@ -166,11 +172,19 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
                     min_span_ratio=args.tilted_min_span_ratio,
                 )
                 if tracks:
-                    array, tilted_mask = tilted_stripes.repair_tilted_stripes(
-                        array, tracks, return_mask=True)
-                    dust.write_image(dusted, array)
-                    tilted_pixels = int(tilted_mask.sum())
-                    del tilted_mask
+                    if lama is not None and array.dtype == np.uint8:
+                        line_mask = _tilted_line_mask(array, tracks)
+                        lama_chunks, tilted_pixels = _lama_repair_mask(
+                            array, line_mask, lama, chunk=args.lama_chunk)
+                        dust.write_image(dusted, array)
+                        del line_mask
+                    else:
+                        array, tilted_mask = \
+                            tilted_stripes.repair_tilted_stripes(
+                                array, tracks, return_mask=True)
+                        dust.write_image(dusted, array)
+                        tilted_pixels = int(tilted_mask.sum())
+                        del tilted_mask
                 else:
                     tilted_pixels = 0
                 if args.hairs:
@@ -208,6 +222,7 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
                 "stripePixels": dust_report.get("stripePixels"),
                 "tiltedBands": len(tracks),
                 "tiltedPixels": tilted_pixels,
+                "lamaChunks": lama_chunks,
                 "hairCount": hair_count,
                 "hairPixels": hair_pixels,
             })
@@ -218,6 +233,108 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
     record["status"] = "done" if record["modes"] else "failed"
     record["seconds"] = round(time.time() - started, 1)
     return record
+
+
+_LINE_CHANNELS = {"green": (1, (0, 2)), "red": (2, (0, 1)),
+                  "blue": (0, (1, 2))}
+
+
+def _tilted_line_mask(array, tracks):
+    """Mask only pixels that actually carry the detected line's colour.
+
+    Each row is judged against its own local chroma baseline, so the mask
+    follows the line where it drifts and stays empty where it fades.  This
+    keeps the LaMa footprint minimal instead of masking a fixed corridor.
+    """
+    bgr8, _ = dust.to_bgr8(array)
+    height, width = bgr8.shape[:2]
+    mask = np.zeros((height, width), np.uint8)
+    for track in tracks:
+        channel, others = _LINE_CHANNELS.get(track.channel, (1, (0, 2)))
+        half = max(2, int(track.width) // 2)
+        for y in range(max(0, int(track.y0)), min(height, int(track.y1))):
+            xc = int(round(track.slope * y + track.intercept))
+            pad = half + 12
+            x0, x1 = max(0, xc - pad), min(width, xc + pad + 1)
+            if x1 - x0 < 12:
+                continue
+            excess = (
+                bgr8[y, x0:x1, channel].astype(np.float32)
+                - 0.5 * (bgr8[y, x0:x1, others[0]].astype(np.float32)
+                         + bgr8[y, x0:x1, others[1]].astype(np.float32)))
+            baseline = np.linspace(float(np.median(excess[:3])),
+                                   float(np.median(excess[-3:])), x1 - x0)
+            residual = excess - baseline
+            xs = np.arange(x0, x1)
+            core = np.abs(xs - xc) <= half + 2
+            sign = 1.0 if float(np.median(residual[core])) >= 0 else -1.0
+            hit = np.flatnonzero((residual * sign > 2.0)
+                                 & (np.abs(xs - xc) <= half + 8))
+            if hit.size:
+                mask[y, x0 + int(hit[0]):x0 + int(hit[-1]) + 1] = 255
+    if mask.any():
+        mask = cv2.dilate(mask, np.ones((3, 5), np.uint8))
+    return mask
+
+
+def _lama_repair_mask(array, mask, lama, chunk=1024):
+    """Inpaint the line mask in row chunks; returns (chunks, pixels).
+
+    Patches are filled by ``scripts/lama_line_helper.py`` in a separate
+    interpreter, so the batch itself does not need torch.
+    """
+    height, width = mask.shape
+    rows = np.flatnonzero(mask.any(axis=1))
+    if rows.size == 0:
+        return 0, 0
+    pad, side = 96, 160
+    workdir = Path(tempfile.mkdtemp(prefix="nc_lama_"))
+    tasks, plans = [], []
+    try:
+        for index, cs in enumerate(
+                range(int(rows[0]), int(rows[-1]) + 1, chunk)):
+            ce = min(int(rows[-1]) + 1, cs + chunk)
+            block = mask[cs:ce]
+            if not block.any():
+                continue
+            cols = np.flatnonzero(block.any(axis=0))
+            px0 = max(0, int(cols[0]) - side)
+            px1 = min(width, int(cols[-1]) + 1 + side)
+            py0, py1 = max(0, cs - pad), min(height, ce + pad)
+            patch_path = workdir / f"patch_{index}.png"
+            mask_path = workdir / f"mask_{index}.png"
+            out_path = workdir / f"out_{index}.png"
+            cv2.imwrite(str(patch_path), array[py0:py1, px0:px1])
+            cv2.imwrite(str(mask_path), mask[py0:py1, px0:px1])
+            tasks.append({"patch": str(patch_path), "mask": str(mask_path),
+                          "out": str(out_path)})
+            plans.append((py0, py1, px0, px1, out_path))
+        if not tasks:
+            return 0, 0
+        task_path = workdir / "tasks.json"
+        task_path.write_text(json.dumps({"tasks": tasks}), encoding="utf-8")
+        result = subprocess.run(
+            [lama["python"], lama["helper"], str(task_path)],
+            capture_output=True, text=True, timeout=lama["timeout"])
+        if result.returncode != 0:
+            raise RuntimeError(f"LaMa helper failed: {result.stderr[-400:]}")
+        for py0, py1, px0, px1, out_path in plans:
+            filled = cv2.imread(str(out_path), cv2.IMREAD_COLOR)
+            if filled is None or filled.shape[:2] != (py1 - py0, px1 - px0):
+                raise RuntimeError(f"bad LaMa output: {out_path}")
+            filled = filled.astype(array.dtype)
+            local = mask[py0:py1, px0:px1]
+            target = array[py0:py1, px0:px1]
+            band = local.astype(bool)
+            target[band] = filled[band]
+            ring = cv2.dilate(local, np.ones((5, 5), np.uint8)).astype(bool) & ~band
+            if ring.any():
+                blended = (target[ring].astype(np.uint32)
+                           + filled[ring].astype(np.uint32)) // 2
+                target[ring] = blended.astype(array.dtype)
+        return len(plans), int(np.count_nonzero(mask))
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
 
 
 def _safe_name(name: str) -> str:
@@ -243,6 +360,12 @@ def main() -> int:
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--hairs", action="store_true",
                         help="repair soft dust hairs after tilted stripes")
+    parser.add_argument("--lama-lines", action="store_true",
+                        help="fill tilted line pixels with LaMa inpainting")
+    parser.add_argument("--lama-python", default="python3",
+                        help="interpreter with torch + simple-lama-inpainting")
+    parser.add_argument("--lama-chunk", type=int, default=1024,
+                        help="row chunk for LaMa line repair")
     parser.add_argument("--allow-review", action="store_true",
                         help="fall back to core review frames when instax detection is low-confidence")
     args = parser.parse_args()
@@ -267,11 +390,22 @@ def main() -> int:
                     "quality": args.quality,
                     "tiltedMinDev": args.tilted_min_dev,
                     "tiltedMinSpanRatio": args.tilted_min_span_ratio,
+                    "lamaLines": args.lama_lines,
+                    "lamaPython": args.lama_python,
+                    "lamaChunk": args.lama_chunk,
                 }, "sources": []}
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text())
     done = {s["file"]: s for s in manifest["sources"]}
     args.stage_dir.mkdir(parents=True, exist_ok=True)
+
+    lama = None
+    if args.lama_lines:
+        lama = {
+            "python": args.lama_python,
+            "helper": str(ROOT / "scripts" / "lama_line_helper.py"),
+            "timeout": 1800,
+        }
 
     start = time.time()
     for index, source in enumerate(sources, start=1):
@@ -283,7 +417,7 @@ def main() -> int:
             icc = image.info.get("icc_profile")
         try:
             record = _process_source(source, args, out_root, args.stage_dir,
-                                     args.engine, icc, manifest)
+                                     args.engine, icc, manifest, lama=lama)
         except Exception as exc:
             record = {"file": source.name, "status": "failed",
                       "errors": [str(exc)], "modes": {}}

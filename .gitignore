@@ -51,6 +51,7 @@ scripts/*
 !scripts/verify_non_computer_use.sh
 !scripts/check_dev_environment.py
 !scripts/build_developer_previews.py
+!scripts/lama_line_helper.py
 
 # Local one-off investigations (maintained docs/scripts are tracked)
 docs/detector-ab-comparison.md
