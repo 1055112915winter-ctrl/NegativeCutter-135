@@ -79,8 +79,8 @@ def _peak_width(dev, x, threshold):
     return max(1, hi - lo + 1)
 
 
-def _track_channel(excess, luma, min_dev, min_span, max_slope, seg_rows, link,
-                   is_cancelled=None):
+def _track_channel(excess, luma, min_dev, min_span, max_slope, max_width,
+                   max_step, seg_rows, link, is_cancelled=None):
     height, width = excess.shape
     tracks = []
     thr = max(2.0, 0.5 * min_dev)
@@ -150,7 +150,7 @@ def _track_channel(excess, luma, min_dev, min_span, max_slope, seg_rows, link,
         dev = column - np.median(window, axis=1)
         peak_x = int(np.clip(round(intercept + slope * mid_y), 0, width - 1))
         stripe_width = _peak_width(dev, peak_x, thr)
-        if stripe_width > 40:
+        if stripe_width > max_width:
             continue  # a broad plateau is a step/edge, not a thin stripe
         # A photo/border junction is a large luminance step.  Real faint
         # stripes sit on a locally flat background, so a wide-flank step
@@ -160,7 +160,7 @@ def _track_channel(excess, luma, min_dev, min_span, max_slope, seg_rows, link,
         rx0, rx1 = min(width, peak_x + 13), min(width, peak_x + 41)
         if lx1 > lx0 and rx1 > rx0:
             step = abs(float(lcol[lx0:lx1].mean()) - float(lcol[rx0:rx1].mean()))
-            if step > 25.0:
+            if step > max_step:
                 continue
         out.append(TiltedStripe(
             slope=float(slope), intercept=float(intercept),
@@ -189,12 +189,17 @@ def _dedupe(stripes, width):
 
 def detect_tilted_stripes(img, *, min_dev=4.5, min_span=None,
                           min_span_ratio=0.15, max_slope=0.03,
+                          max_width=40, max_step=25.0,
                           max_tracks=24, is_cancelled=None):
     """Find faint coloured stripes that drift across columns.
 
     ``min_dev`` is in 8-bit levels; ``min_span`` defaults to
     ``max(600, min_span_ratio * image_height)``.  ``max_slope`` is in pixels
     per row, so the default 0.03 accepts lines tilted up to about 1.7 degrees.
+    ``max_width`` and ``max_step`` reject broad plateaus and photo/border
+    luminance steps: a real stripe is narrower and sits on a locally flat
+    background.  Raise ``max_step`` only when repairing a line that genuinely
+    crosses a hard content edge.
     """
     if img.ndim != 3 or img.shape[2] < 3:
         return []
@@ -210,7 +215,7 @@ def detect_tilted_stripes(img, *, min_dev=4.5, min_span=None,
         excess = _excess(bgr8, channel)
         for stripe in _track_channel(
                 excess, luma, min_dev, min_span, max_slope,
-                _SEG_ROWS, _LINK_PX, is_cancelled):
+                max_width, max_step, _SEG_ROWS, _LINK_PX, is_cancelled):
             stripe.channel = channel
             found.append(stripe)
     return _dedupe(found, width)[:max_tracks]

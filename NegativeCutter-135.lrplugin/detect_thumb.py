@@ -233,6 +233,8 @@ def _dust_remove_cli(args):
                 repaired,
                 min_dev=args.tilted_min_dev,
                 min_span_ratio=args.tilted_min_span_ratio,
+                max_width=args.tilted_max_width,
+                max_step=args.tilted_max_step,
             )
             if tracks:
                 repaired, tilted_mask = tilted_mod.repair_tilted_stripes(
@@ -323,6 +325,10 @@ def main():
         parser.add_argument("--tilted-min-dev", dest="tilted_min_dev", type=float, default=4.5)
         parser.add_argument("--tilted-min-span-ratio", dest="tilted_min_span_ratio",
                             type=float, default=0.15)
+        parser.add_argument("--tilted-max-width", dest="tilted_max_width",
+                            type=int, default=40)
+        parser.add_argument("--tilted-max-step", dest="tilted_max_step",
+                            type=float, default=25.0)
         try:
             args = parser.parse_args(sys.argv[1:])
         except SystemExit:

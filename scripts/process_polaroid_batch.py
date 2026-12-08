@@ -106,7 +106,7 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
     else:
         detection, _ = _detect(engine, source, args.detect_timeout)
         _write_json(detection_path, detection)
-    if (detection.get("error") or not detection.get("frames")) and args.allow_review:
+    if not detection.get("frames") and args.allow_review:
         from negativecutter_core.detector import analyze_image
         from negativecutter_core.formats import format_aspect_ratio
         review = analyze_image(
