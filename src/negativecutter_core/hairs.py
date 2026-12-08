@@ -32,11 +32,12 @@ class HairResult:
     sensitivity: int
     mask: np.ndarray
     count: int
+    skipped: bool = False
 
 
-def detect_hairs(img, *, sensitivity=30, min_area=50, max_length=300,
-                 max_thickness=35.0, smooth_std=12.0, smooth_mean=85.0,
-                 dilate=18):
+def detect_hairs(img, *, sensitivity=30, min_area=50, max_length=400,
+                 max_thickness=14.0, smooth_std=11.0, smooth_mean=80.0,
+                 dilate=8, max_count=150):
     """Return a full-image mask of soft dust hairs.
 
     ``sensitivity`` follows the dust convention (higher = weaker marks
@@ -54,7 +55,7 @@ def detect_hairs(img, *, sensitivity=30, min_area=50, max_length=300,
         response = np.maximum(
             response, cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, kernel))
 
-    threshold = max(8.0, 20.0 - 0.17 * float(sensitivity))
+    threshold = max(10.0, 28.0 - 0.20 * float(sensitivity))
     strong = (response >= threshold).astype(np.uint8)
     count, labels, stats, _ = cv2.connectedComponentsWithStats(strong, 8)
 
@@ -64,7 +65,7 @@ def detect_hairs(img, *, sensitivity=30, min_area=50, max_length=300,
     thickness = areas / np.maximum(lengths, 1)
     valid = ((areas >= min_area) & (lengths >= 20) & (lengths <= max_length)
              & (thickness <= max_thickness)
-             & (lengths / np.maximum(thickness, 1) >= 1.8))
+             & (lengths / np.maximum(thickness, 1) >= 3.5))
     valid[0] = False
 
     mean = cv2.blur(gray, (_RING_WINDOW, _RING_WINDOW)).astype(np.float32)
@@ -100,6 +101,11 @@ def detect_hairs(img, *, sensitivity=30, min_area=50, max_length=300,
         else:
             kept += 1
 
+    if max_count and kept > max_count:
+        # Content-rich cards (foliage, wires) can produce hundreds of thin
+        # high-contrast edges; repairing them would erase real detail.
+        return HairResult(width, height, int(sensitivity),
+                          np.zeros((height, width), np.uint8), kept, True)
     lookup = np.zeros(count, bool)
     lookup[valid] = True
     mask = lookup[labels].astype(np.uint8)
