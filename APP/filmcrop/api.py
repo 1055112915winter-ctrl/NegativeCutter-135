@@ -33,7 +33,7 @@ _server_instance: Any = None
 
 app = None
 if HAS_FASTAPI:
-    app = FastAPI(title="FilmCrop API", version="2.4.8")
+    app = FastAPI(title="FilmCrop API", version="2.5.0")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost", "http://127.0.0.1"],
@@ -135,6 +135,77 @@ def analyze(req: AnalyzeRequest):
         return result
 
 
+def _crop_instant_frames(image_path: str, frames: list, output_dir: str,
+                         fmt: str, quality: int) -> list:
+    """Perspective-rectified export for instant (Instax/polaroid) frames.
+
+    Frames carry ``corners`` (card quad) and optionally ``photoBox``; the
+    per-frame ``cropTarget`` ("card" default, or "photo") selects which quad
+    is warped. Mirrors crop_and_save naming: ``{stem}_frame_{NN}.{ext}``.
+    """
+    import numpy as np
+    from PIL import Image
+
+    from negativecutter_core.polaroid import (
+        bottom_border_rotation,
+        quad_output_size,
+        rectify_card,
+        rectify_points,
+    )
+
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    base_name = Path(image_path).stem
+    fmt_lower = fmt.lower()
+    written: list = []
+
+    with Image.open(image_path) as img:
+        icc_profile = img.info.get("icc_profile")
+        arr = np.array(img.convert("RGB") if img.mode not in ("RGB", "L") else img)
+
+    for frame in frames:
+        target = str(frame.get("cropTarget", "card")).strip().lower()
+        quad = frame.get("photoBox") if target == "photo" else frame.get("corners")
+        if not quad:
+            if target == "photo":
+                continue
+            quad = frame.get("corners")
+        if not quad:
+            continue
+        q = np.asarray(quad, dtype=np.float64)
+        if q.shape != (4, 2):
+            continue
+        edges = np.linalg.norm(np.roll(q, -1, axis=0) - q, axis=1)
+        w = int(round(max(edges[0], edges[2])))
+        h = int(round(max(edges[1], edges[3])))
+        if w < 2 or h < 2:
+            continue
+        crop_arr = rectify_card(arr, q, w, h)
+        if frame.get("corners") and frame.get("photoBox"):
+            card_quad = np.asarray(frame["corners"], dtype=np.float64)
+            card_w, card_h = quad_output_size(card_quad)
+            photo_in_card = rectify_points(
+                frame["photoBox"], card_quad, card_w, card_h)
+            rotation = bottom_border_rotation(photo_in_card, card_h, card_w)
+            if rotation:
+                crop_arr = np.rot90(crop_arr, rotation)
+        crop = Image.fromarray(crop_arr)
+        idx = int(frame.get("index", 1))
+        save_kwargs: dict = {"icc_profile": icc_profile} if icc_profile else {}
+        if fmt_lower in ("jpeg", "jpg"):
+            dest = out / f"{base_name}_frame_{idx:02d}.jpg"
+            save_kwargs["quality"] = quality
+            crop.save(dest, format="JPEG", **save_kwargs)
+        elif fmt_lower == "png":
+            dest = out / f"{base_name}_frame_{idx:02d}.png"
+            crop.save(dest, format="PNG", **save_kwargs)
+        else:
+            dest = out / f"{base_name}_frame_{idx:02d}.tif"
+            crop.save(dest, format="TIFF", **save_kwargs)
+        written.append(str(dest))
+    return written
+
+
 def crop(req: CropRequest):
     from filmcrop.export import crop_and_save
 
@@ -142,13 +213,25 @@ def crop(req: CropRequest):
     if not Path(req.image_path).exists():
         return {"error": f"file not found: {req.image_path}"}
     try:
-        paths = crop_and_save(
-            req.image_path,
-            req.frames,
-            req.output_dir,
-            fmt=req.fmt,
-            quality=req.quality,
-        )
+        instant_frames = [f for f in req.frames if f.get("corners")]
+        box_frames = [f for f in req.frames if not f.get("corners")]
+        paths = []
+        if box_frames:
+            paths.extend(crop_and_save(
+                req.image_path,
+                box_frames,
+                req.output_dir,
+                fmt=req.fmt,
+                quality=req.quality,
+            ))
+        if instant_frames:
+            paths.extend(_crop_instant_frames(
+                req.image_path,
+                instant_frames,
+                req.output_dir,
+                fmt=req.fmt,
+                quality=req.quality,
+            ))
         return {"output_paths": paths, "count": len(paths)}
     except Exception as e:
         import traceback

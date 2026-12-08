@@ -224,9 +224,8 @@ def crop_and_save(
     quality: int = 95,
     color_space: str = "sRGB",
     on_frame: "callable | None" = None,
-    dust_mask: "np.ndarray | None" = None,
-    dust_radius: int = 3,
     is_cancelled: "callable | None" = None,
+    crop_target: str = "card",
 ) -> List[str]:
     """
     Crop each frame from *image_path* and save to *output_dir*.
@@ -244,15 +243,13 @@ def crop_and_save(
         ICC profile hint (``sRGB`` or ``Adobe RGB``).  The original
         image's ICC profile is preserved when possible; for JPEG
         exports the profile is embedded if the source contained one.
-    dust_mask : numpy array, optional
-        Full-image 0/1 dust mask in source pixel coordinates.  When
-        given, each cropped frame is TELEA-repaired with the matching
-        mask slice (via ``negativecutter_core.dust``) before saving.
-    dust_radius : int
-        Inpaint radius used for dust repair.
     is_cancelled : callable, optional
         Checked before each frame; when it returns true the export stops
         and the files written so far are returned.
+    crop_target : str
+        Polaroid default: ``card`` preserves the white border; ``photo``
+        rectifies only the detected photo region. Frames may override this
+        with their own ``cropTarget`` value.
 
     Returns
     -------
@@ -289,19 +286,50 @@ def crop_and_save(
             suffix = f"_frame_{idx:02d}"
             save_kwargs: dict = {"icc_profile": icc_profile} if icc_profile else {}
 
-            mask_slice = None
-            if dust_mask is not None:
-                candidate = dust_mask[top:bottom, left:right]
-                if candidate.any():
-                    mask_slice = candidate
+            instant_array = None
+            if frame.get("corners"):
+                from negativecutter_core.polaroid import (
+                    bottom_border_rotation,
+                    quad_output_size,
+                    rectify_card,
+                    rectify_points,
+                )
+
+                target = str(frame.get("cropTarget", crop_target)).strip().lower()
+                if target not in ("card", "photo"):
+                    raise ValueError(f"unknown polaroid crop target: {target!r}")
+                quad = frame.get("photoBox") if target == "photo" else frame.get("corners")
+                if not quad:
+                    # A requested borderless crop is impossible without a photo quad.
+                    continue
+                quad = np.asarray(quad, dtype=np.float64)
+                if quad.shape != (4, 2) or not np.isfinite(quad).all():
+                    raise ValueError("invalid polaroid corner metadata")
+                edges = np.linalg.norm(np.roll(quad, -1, axis=0) - quad, axis=1)
+                out_w = int(round(max(edges[0], edges[2])))
+                out_h = int(round(max(edges[1], edges[3])))
+                if out_w < 2 or out_h < 2:
+                    continue
+                source_array = tiff_array if tiff_array is not None else np.array(img)
+                instant_array = rectify_card(source_array, quad, out_w, out_h)
+                if frame.get("photoBox"):
+                    card_quad = np.asarray(frame["corners"], dtype=np.float64)
+                    card_w, card_h = quad_output_size(card_quad)
+                    photo_in_card = rectify_points(
+                        frame["photoBox"], card_quad, card_w, card_h)
+                    rotation = bottom_border_rotation(
+                        photo_in_card, card_h, card_w)
+                    if rotation:
+                        instant_array = np.rot90(instant_array, rotation)
 
             if tiff_array is not None:
                 from filmcrop._vendor import tifffile
 
                 dest = out / f"{base_name}{suffix}.tif"
-                crop_array = tiff_array[top:bottom, left:right]
-                if mask_slice is not None:
-                    crop_array = _repair_dust(crop_array, mask_slice, dust_radius)
+                crop_array = (
+                    instant_array if instant_array is not None
+                    else tiff_array[top:bottom, left:right]
+                )
                 write_kwargs: dict = {"metadata": None}
                 if crop_array.ndim == 3 and crop_array.shape[2] >= 3:
                     write_kwargs["photometric"] = "rgb"
@@ -311,10 +339,10 @@ def crop_and_save(
                     ]
                 tifffile.imwrite(dest, crop_array, **write_kwargs)
             else:
-                crop = img.crop((left, top, right, bottom))
-                if mask_slice is not None:
-                    repaired = _repair_dust(np.array(crop), mask_slice, dust_radius)
-                    crop = Image.fromarray(repaired)
+                crop = (
+                    Image.fromarray(instant_array) if instant_array is not None
+                    else img.crop((left, top, right, bottom))
+                )
                 if fmt_lower in ("tiff", "tif"):
                     dest = out / f"{base_name}{suffix}.tif"
                     crop.save(dest, format="TIFF", **save_kwargs)
@@ -333,9 +361,3 @@ def crop_and_save(
                 on_frame(idx, str(dest))
 
     return written
-
-
-def _repair_dust(arr: np.ndarray, mask_slice: np.ndarray, radius: int) -> np.ndarray:
-    from negativecutter_core.dust import repair_region
-
-    return repair_region(np.ascontiguousarray(arr), mask_slice, radius)
