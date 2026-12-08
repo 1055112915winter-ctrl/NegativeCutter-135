@@ -79,7 +79,7 @@ def _peak_width(dev, x, threshold):
     return max(1, hi - lo + 1)
 
 
-def _track_channel(excess, min_dev, min_span, max_slope, seg_rows, link,
+def _track_channel(excess, luma, min_dev, min_span, max_slope, seg_rows, link,
                    is_cancelled=None):
     height, width = excess.shape
     tracks = []
@@ -149,10 +149,23 @@ def _track_channel(excess, min_dev, min_span, max_slope, seg_rows, link,
             padded, _BASELINE_WINDOW)
         dev = column - np.median(window, axis=1)
         peak_x = int(np.clip(round(intercept + slope * mid_y), 0, width - 1))
+        stripe_width = _peak_width(dev, peak_x, thr)
+        if stripe_width > 40:
+            continue  # a broad plateau is a step/edge, not a thin stripe
+        # A photo/border junction is a large luminance step.  Real faint
+        # stripes sit on a locally flat background, so a wide-flank step
+        # above 25 levels means the "line" is an edge fringe: do not repair.
+        lcol = luma[max(0, mid_y - seg_rows // 2):min(height, mid_y + seg_rows // 2)].mean(axis=0)
+        lx0, lx1 = max(0, peak_x - 40), max(0, peak_x - 12)
+        rx0, rx1 = min(width, peak_x + 13), min(width, peak_x + 41)
+        if lx1 > lx0 and rx1 > rx0:
+            step = abs(float(lcol[lx0:lx1].mean()) - float(lcol[rx0:rx1].mean()))
+            if step > 25.0:
+                continue
         out.append(TiltedStripe(
             slope=float(slope), intercept=float(intercept),
             y0=int(ys.min()), y1=int(ys.max()),
-            width=_peak_width(dev, peak_x, thr),
+            width=stripe_width,
             strength=float(np.median(strengths)),
             channel="",
         ))
@@ -187,6 +200,7 @@ def detect_tilted_stripes(img, *, min_dev=4.5, min_span=None,
         return []
     bgr8, _ = dust.to_bgr8(img)
     height, width = bgr8.shape[:2]
+    luma = bgr8.astype(np.float32).mean(axis=2)
     if min_span is None:
         min_span = max(600, int(min_span_ratio * height))
     found = []
@@ -195,7 +209,7 @@ def detect_tilted_stripes(img, *, min_dev=4.5, min_span=None,
             break
         excess = _excess(bgr8, channel)
         for stripe in _track_channel(
-                excess, min_dev, min_span, max_slope,
+                excess, luma, min_dev, min_span, max_slope,
                 _SEG_ROWS, _LINK_PX, is_cancelled):
             stripe.channel = channel
             found.append(stripe)

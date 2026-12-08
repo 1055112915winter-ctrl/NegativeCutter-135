@@ -311,5 +311,20 @@ class TiltedStripeTest(unittest.TestCase):
             for t in tracks), tracks)
 
 
+    def test_photo_border_step_is_not_tracked(self):
+        img = _gradient(1200, 1600)
+        img[:, 1100:] = 245          # white card border
+        img[:, 1098:1100, 0] = 220   # coloured fringe at the junction
+        _tilted(img, 0.02, 300, 1, 12)
+
+        tracks = tilted_stripes.detect_tilted_stripes(
+            img, min_dev=4.0, min_span=400)
+
+        self.assertFalse(any(
+            abs(t.intercept + t.slope * 600 - 1099) < 20 for t in tracks), tracks)
+        self.assertTrue(any(
+            abs(t.slope - 0.02) < 0.004 for t in tracks), tracks)
+
+
 if __name__ == "__main__":
     unittest.main()
