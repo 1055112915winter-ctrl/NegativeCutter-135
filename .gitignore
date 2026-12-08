@@ -52,6 +52,8 @@ scripts/*
 !scripts/check_dev_environment.py
 !scripts/build_developer_previews.py
 !scripts/lama_line_helper.py
+!scripts/lama_helper_entry.py
+!scripts/build_lama_component.sh
 
 # Local one-off investigations (maintained docs/scripts are tracked)
 docs/detector-ab-comparison.md

@@ -9,6 +9,7 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
@@ -81,6 +82,7 @@ class DustWindow(QMainWindow):
 
         self._build_ui()
         self._build_shortcuts()
+        self._refresh_lama_ui()
 
     # ------------------------------------------------------------------ #
     # UI
@@ -167,6 +169,22 @@ class DustWindow(QMainWindow):
         cd.addWidget(self._status_label)
         panel_layout.addWidget(card_dust)
 
+        card_lines = self._make_card()
+        cl = QVBoxLayout(card_lines)
+        cl.setContentsMargins(15, 14, 15, 15)
+        cl.setSpacing(10)
+        cl.addWidget(self._section_title("LINES"))
+        self._lama_check = QCheckBox("细线修补（LaMa 组件）")
+        self._lama_check.setMinimumHeight(32)
+        cl.addWidget(self._lama_check)
+        self._btn_lama_install = QPushButton("安装 LaMa 组件…")
+        self._btn_lama_install.clicked.connect(self._on_install_lama)
+        cl.addWidget(self._btn_lama_install)
+        self._lama_status = QLabel("")
+        self._lama_status.setWordWrap(True)
+        cl.addWidget(self._lama_status)
+        panel_layout.addWidget(card_lines)
+
         card_output = self._make_card()
         co = QVBoxLayout(card_output)
         co.setContentsMargins(15, 14, 15, 15)
@@ -246,6 +264,33 @@ class DustWindow(QMainWindow):
         worker.cancelled.connect(self._on_detect_cancelled)
         progress.canceled.connect(worker.requestInterruption)
         worker.start()
+
+    def _refresh_lama_ui(self) -> None:
+        from negativecutter_core import lama_component
+
+        installed = lama_component.is_installed()
+        self._lama_check.setEnabled(installed)
+        if not installed:
+            self._lama_check.setChecked(False)
+        self._btn_lama_install.setText(
+            "重新安装 LaMa 组件…" if installed else "安装 LaMa 组件…")
+        self._lama_status.setText(
+            "组件已安装" if installed else "未安装（需单独下载组件包）")
+
+    def _on_install_lama(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择 LaMa 组件包", "", "ZIP (*.zip);;All Files (*)")
+        if not path:
+            return
+        from negativecutter_core import lama_component
+
+        try:
+            lama_component.install_bundle(path)
+        except Exception as exc:
+            QMessageBox.warning(self, "安装失败", str(exc))
+            return
+        self._refresh_lama_ui()
+        self._status.showMessage("LaMa 组件已安装")
 
     def _cleanup_worker(self) -> None:
         if self._worker is not None:
@@ -354,9 +399,19 @@ class DustWindow(QMainWindow):
             dust.repair_image(
                 image,
                 spots_mask,
-                on_progress=lambda f: progress.setValue(10 + int(f * 85)),
+                on_progress=lambda f: progress.setValue(10 + int(f * 80)),
                 is_cancelled=progress.wasCanceled,
             )
+            if self._lama_check.isChecked():
+                from negativecutter_core import lama_component, tilted_stripes
+
+                progress.setLabelText("正在修补细线（LaMa）...")
+                progress.setValue(91)
+                QApplication.processEvents()
+                tracks = tilted_stripes.detect_tilted_stripes(
+                    image, min_dev=4.5, min_span_ratio=0.15)
+                if tracks:
+                    image, _ = lama_component.repair_lines(image, tracks)
             if progress.wasCanceled():
                 self._status.showMessage("修复已取消，未写出文件")
                 return

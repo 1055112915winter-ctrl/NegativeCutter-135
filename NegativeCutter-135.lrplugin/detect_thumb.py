@@ -227,7 +227,35 @@ def _dust_remove_cli(args):
             del stripes
         tilted_bands = 0
         tilted_pixels = 0
-        if getattr(args, "tilted_stripes", False):
+        lama_chunks = 0
+        lama_used = False
+        if getattr(args, "lama_lines", False):
+            from negativecutter_core import lama_component
+            from negativecutter_core import tilted_stripes as tilted_mod
+            tracks = tilted_mod.detect_tilted_stripes(
+                repaired,
+                min_dev=args.tilted_min_dev,
+                min_span_ratio=args.tilted_min_span_ratio,
+                max_width=args.tilted_max_width,
+                max_step=args.tilted_max_step,
+                min_strength=args.tilted_min_strength,
+                step_level=args.tilted_step_level,
+                max_step_bad_ratio=args.tilted_max_step_bad_ratio,
+            )
+            if tracks:
+                if lama_component.is_installed():
+                    repaired, stats = lama_component.repair_lines(
+                        repaired, tracks, chunk=args.lama_chunk)
+                    lama_chunks = stats["lamaChunks"]
+                    lama_used = True
+                    tilted_pixels = stats["maskedPixels"]
+                else:
+                    repaired, tilted_mask = tilted_mod.repair_tilted_stripes(
+                        repaired, tracks, return_mask=True)
+                    tilted_pixels = int(tilted_mask.sum())
+                    del tilted_mask
+                tilted_bands = len(tracks)
+        if getattr(args, "tilted_stripes", False) and not lama_used:
             from negativecutter_core import tilted_stripes as tilted_mod
             tracks = tilted_mod.detect_tilted_stripes(
                 repaired,
@@ -287,6 +315,8 @@ def _dust_remove_cli(args):
         "stripePixels": stripe_pixels,
         "tiltedStripeBands": tilted_bands,
         "tiltedStripePixels": tilted_pixels,
+        "lamaChunks": lama_chunks,
+        "lamaUsed": lama_used,
         "hairCount": hair_count,
         "hairPixels": hair_pixels,
         "elapsedSec": round(time.time() - t0, 2),
@@ -340,6 +370,9 @@ def main():
         parser.add_argument("--stripe-max-width", dest="stripe_max_width", type=int, default=8)
         parser.add_argument("--tilted-stripes", dest="tilted_stripes", action="store_true",
                             help="also detect and repair tilted/coloured scanner stripes")
+        parser.add_argument("--lama-lines", dest="lama_lines", action="store_true",
+                            help="repair content-crossing lines with the optional LaMa component")
+        parser.add_argument("--lama-chunk", dest="lama_chunk", type=int, default=1024)
         parser.add_argument("--tilted-min-dev", dest="tilted_min_dev", type=float, default=4.5)
         parser.add_argument("--tilted-min-span-ratio", dest="tilted_min_span_ratio",
                             type=float, default=0.15)

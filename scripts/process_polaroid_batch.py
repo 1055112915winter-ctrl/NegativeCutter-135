@@ -205,7 +205,15 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
                         del tmask
                     classical_tracks += len(flat_tracks)
                 if busy_tracks:
-                    if lama is not None and array.dtype == np.uint8:
+                    if (lama is not None and lama.get("mode") == "component"
+                            and array.dtype == np.uint8):
+                        from negativecutter_core import lama_component
+
+                        array, stats = lama_component.repair_lines(
+                            array, busy_tracks, chunk=args.lama_chunk)
+                        lama_chunks += stats["lamaChunks"]
+                        tilted_pixels += stats["maskedPixels"]
+                    elif lama is not None and array.dtype == np.uint8:
                         line_mask = _tilted_line_mask(array, busy_tracks)
                         chunks, busy_pixels = _lama_repair_mask(
                             array, line_mask, lama, chunk=args.lama_chunk)
@@ -471,11 +479,17 @@ def main() -> int:
 
     lama = None
     if args.lama_lines:
-        lama = {
-            "python": args.lama_python,
-            "helper": str(ROOT / "scripts" / "lama_line_helper.py"),
-            "timeout": 1800,
-        }
+        from negativecutter_core import lama_component
+
+        if lama_component.is_installed():
+            lama = {"mode": "component"}
+        else:
+            lama = {
+                "mode": "dev",
+                "python": args.lama_python,
+                "helper": str(ROOT / "scripts" / "lama_line_helper.py"),
+                "timeout": 1800,
+            }
 
     start = time.time()
     for index, source in enumerate(sources, start=1):

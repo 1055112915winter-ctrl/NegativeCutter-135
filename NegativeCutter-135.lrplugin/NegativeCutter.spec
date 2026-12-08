@@ -39,6 +39,8 @@ a = Analysis(
         'negativecutter_core.medium_format',
         'negativecutter_core.errors',
         'negativecutter_core.dust',
+        'negativecutter_core.tilted_stripes',
+        'negativecutter_core.lama_component',
         'negativecutter_core.polaroid',
         # rawpy + LibRaw for DNG decoding
         'rawpy',

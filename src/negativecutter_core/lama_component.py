@@ -1,0 +1,254 @@
+"""Optional LaMa line-repair component, installed on demand.
+
+The shipped apps stay dependency-light (cv2 + numpy).  Content-crossing
+scanner lines are better filled by LaMa, so that model and its torch runtime
+live in a separate component bundle the user installs once.  This module
+locates the component, verifies/installs its ZIP, and drives it through a
+small file-based protocol (patch/mask PNGs in, filled PNG out).
+
+Without the component, callers fall back to the classical narrow repair in
+:mod:`negativecutter_core.tilted_stripes`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from . import dust, tilted_stripes
+
+COMPONENT_VERSION = 1
+HELPER_NAME = "lama_helper"
+MODEL_NAME = "big-lama.pt"
+
+
+def component_root() -> Path:
+    override = os.environ.get("NEGATIVECUTTER_LAMA_DIR")
+    if override:
+        return Path(override).expanduser()
+    return (Path.home() / "Library" / "Application Support"
+            / "NegativeCutter" / "LaMaComponent")
+
+
+def helper_path(root: Path | None = None) -> Path:
+    return (root or component_root()) / HELPER_NAME
+
+
+def model_path(root: Path | None = None) -> Path:
+    return (root or component_root()) / MODEL_NAME
+
+
+def is_installed(root: Path | None = None) -> bool:
+    root = Path(root) if root else component_root()
+    helper, model = helper_path(root), model_path(root)
+    manifest = root / "manifest.json"
+    if not (helper.is_file() and model.is_file() and manifest.is_file()):
+        return False
+    try:
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return payload.get("componentVersion") == COMPONENT_VERSION
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def install_bundle(zip_path: str | Path, root: Path | None = None) -> Path:
+    """Verify and install a component ZIP; returns the install directory."""
+    root = Path(root) if root else component_root()
+    zip_path = Path(zip_path)
+    with zipfile.ZipFile(zip_path) as archive:
+        names = set(archive.namelist())
+        for required in ("manifest.json", HELPER_NAME, MODEL_NAME):
+            if required not in names:
+                raise ValueError(f"组件包缺少 {required}")
+        payload = json.loads(archive.read("manifest.json").decode("utf-8"))
+        if payload.get("componentVersion") != COMPONENT_VERSION:
+            raise ValueError(
+                f"组件版本不匹配: {payload.get('componentVersion')} "
+                f"(需要 {COMPONENT_VERSION})")
+        for name, expected in payload.get("sha256", {}).items():
+            digest = hashlib.sha256()
+            with archive.open(name) as stream:
+                for chunk in iter(lambda: stream.read(1 << 20), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != expected:
+                raise ValueError(f"组件校验失败: {name}")
+        staging = Path(tempfile.mkdtemp(prefix="nc_lama_install_"))
+        try:
+            # zipfile does not restore the symlinks a PyInstaller onedir bundle
+            # relies on; ditto preserves them on macOS.
+            subprocess.run(["ditto", "-x", "-k", str(zip_path), str(staging)],
+                           check=True)
+            helper = staging / HELPER_NAME
+            helper.chmod(helper.stat().st_mode | stat.S_IXUSR
+                         | stat.S_IXGRP | stat.S_IXOTH)
+            if root.exists():
+                shutil.rmtree(root)
+            root.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(staging), str(root))
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+    return root
+
+
+_LINE_CHANNELS = {"green": (1, (0, 2)), "red": (2, (0, 1)),
+                  "blue": (0, (1, 2))}
+
+
+def line_mask(array, tracks):
+    """Mask only pixels that carry a detected line's colour.
+
+    Each row is judged against its own local chroma baseline, so the mask
+    follows drifting lines and stays empty where they fade.
+    """
+    bgr8, _ = dust.to_bgr8(array)
+    height, width = bgr8.shape[:2]
+    mask = np.zeros((height, width), np.uint8)
+    for track in tracks:
+        channel, others = _LINE_CHANNELS.get(track.channel, (1, (0, 2)))
+        half = max(2, int(track.width) // 2)
+        for y in range(max(0, int(track.y0)), min(height, int(track.y1))):
+            xc = int(round(track.slope * y + track.intercept))
+            pad = half + 12
+            x0, x1 = max(0, xc - pad), min(width, xc + pad + 1)
+            if x1 - x0 < 12:
+                continue
+            excess = (
+                bgr8[y, x0:x1, channel].astype(np.float32)
+                - 0.5 * (bgr8[y, x0:x1, others[0]].astype(np.float32)
+                         + bgr8[y, x0:x1, others[1]].astype(np.float32)))
+            baseline = np.linspace(float(np.median(excess[:3])),
+                                   float(np.median(excess[-3:])), x1 - x0)
+            residual = excess - baseline
+            xs = np.arange(x0, x1)
+            core = np.abs(xs - xc) <= half + 2
+            sign = 1.0 if float(np.median(residual[core])) >= 0 else -1.0
+            hit = np.flatnonzero((residual * sign > 2.0)
+                                 & (np.abs(xs - xc) <= half + 8))
+            if hit.size:
+                mask[y, x0 + int(hit[0]):x0 + int(hit[-1]) + 1] = 255
+    if mask.any():
+        mask = cv2.dilate(mask, np.ones((3, 5), np.uint8))
+    return mask
+
+
+def split_tracks(array, tracks, flat_range=22.0):
+    """Split tracks into flat backgrounds (classical) and busy (LaMa)."""
+    if not tracks:
+        return [], []
+    bgr8, _ = dust.to_bgr8(array)
+    gray = cv2.cvtColor(bgr8, cv2.COLOR_BGR2GRAY)
+    window = np.ones((65, 65), np.uint8)
+    spread = cv2.dilate(gray, window) - cv2.erode(gray, window)
+    flat, busy = [], []
+    for track in tracks:
+        y0, y1 = max(0, int(track.y0)), min(gray.shape[0], int(track.y1))
+        vals = []
+        for y in range(y0, y1, 32):
+            x = int(round(track.slope * y + track.intercept))
+            a, b = max(0, x - 30), min(gray.shape[1], x + 31)
+            if b > a:
+                vals.append(float(spread[y, a:b].mean()))
+        level = float(np.median(vals)) if vals else 0.0
+        (flat if level < flat_range else busy).append(track)
+    return flat, busy
+
+
+def _fill_mask(array, mask, helper, chunk=1024, timeout=1800):
+    height, width = mask.shape
+    rows = np.flatnonzero(mask.any(axis=1))
+    if rows.size == 0:
+        return array, 0, 0
+    pad, side = 96, 160
+    workdir = Path(tempfile.mkdtemp(prefix="nc_lama_"))
+    tasks, plans = [], []
+    try:
+        for index, cs in enumerate(
+                range(int(rows[0]), int(rows[-1]) + 1, chunk)):
+            ce = min(int(rows[-1]) + 1, cs + chunk)
+            block = mask[cs:ce]
+            if not block.any():
+                continue
+            cols = np.flatnonzero(block.any(axis=0))
+            px0 = max(0, int(cols[0]) - side)
+            px1 = min(width, int(cols[-1]) + 1 + side)
+            py0, py1 = max(0, cs - pad), min(height, ce + pad)
+            patch_path = workdir / f"patch_{index}.png"
+            mask_path = workdir / f"mask_{index}.png"
+            out_path = workdir / f"out_{index}.png"
+            cv2.imwrite(str(patch_path), array[py0:py1, px0:px1])
+            cv2.imwrite(str(mask_path), mask[py0:py1, px0:px1])
+            tasks.append({"patch": str(patch_path), "mask": str(mask_path),
+                          "out": str(out_path)})
+            plans.append((py0, py1, px0, px1, out_path))
+        if not tasks:
+            return array, 0, 0
+        task_path = workdir / "tasks.json"
+        task_path.write_text(json.dumps({"tasks": tasks}), encoding="utf-8")
+        result = subprocess.run([str(helper), str(task_path)],
+                                capture_output=True, text=True,
+                                timeout=timeout)
+        if result.returncode != 0:
+            raise RuntimeError(f"LaMa 组件失败: {result.stderr[-400:]}")
+        for py0, py1, px0, px1, out_path in plans:
+            filled = cv2.imread(str(out_path), cv2.IMREAD_COLOR)
+            if filled is None or filled.shape[:2] != (py1 - py0, px1 - px0):
+                raise RuntimeError(f"LaMa 组件输出无效: {out_path}")
+            filled = filled.astype(array.dtype)
+            local = mask[py0:py1, px0:px1]
+            target = array[py0:py1, px0:px1]
+            band = local.astype(bool)
+            target[band] = filled[band]
+            ring = cv2.dilate(local, np.ones((5, 5), np.uint8)).astype(bool) & ~band
+            if ring.any():
+                blended = (target[ring].astype(np.uint32)
+                           + filled[ring].astype(np.uint32)) // 2
+                target[ring] = blended.astype(array.dtype)
+        return array, len(plans), int(np.count_nonzero(mask))
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def repair_lines(array, tracks, *, chunk=1024, flat_range=22.0,
+                 timeout=1800, root: Path | None = None):
+    """Repair tilted line tracks: classical on flat, LaMa on busy content.
+
+    Returns ``(array, stats)`` where stats has ``classicalTracks``,
+    ``lamaChunks`` and ``maskedPixels``.
+    """
+    root = Path(root) if root else component_root()
+    if tracks and not is_installed(root):
+        raise RuntimeError("LaMa 组件未安装")
+    flat, busy = split_tracks(array, tracks, flat_range)
+    stats = {"classicalTracks": len(flat), "lamaChunks": 0,
+             "maskedPixels": 0}
+    for track in flat:
+        array, tmask = tilted_stripes.repair_tilted_stripes(
+            array, [track],
+            band_halfwidth=max(5, int(track.width) // 2 + 5),
+            return_mask=True)
+        stats["maskedPixels"] += int(tmask.sum())
+    if busy:
+        mask = line_mask(array, busy)
+        array, chunks, pixels = _fill_mask(
+            array, mask, helper_path(root), chunk=chunk, timeout=timeout)
+        stats["lamaChunks"] = chunks
+        stats["maskedPixels"] += pixels
+    return array, stats

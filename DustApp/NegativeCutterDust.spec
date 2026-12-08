@@ -30,6 +30,8 @@ a = Analysis(
         'dust_app.window',
         'negativecutter_core',
         'negativecutter_core.dust',
+        'negativecutter_core.tilted_stripes',
+        'negativecutter_core.lama_component',
         'negativecutter_core.errors',
         'shared_ui',
         'shared_ui.theme',
