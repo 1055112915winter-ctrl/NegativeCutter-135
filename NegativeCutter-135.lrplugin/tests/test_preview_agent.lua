@@ -127,6 +127,7 @@ end
 
 local function modalRuntime(modalResult)
   local time = 0
+  local renders = {}
   local factory = setmetatable({}, { __index = function(_, name)
     return function(_, spec) spec = spec or {}; spec.kind = name; return spec end
   end })
@@ -136,7 +137,10 @@ local function modalRuntime(modalResult)
     createDialogDirectory = function() return "12345678-1234-4123-a123-123456789abc", "/preview/12345678-1234-4123-a123-123456789abc" end,
     scheduler = { spawn = function(fn) fn() end, sleep = function(ms) time = time + ms end },
     clock = { now = function() return time end },
-    renderer = { render = function(request) return { frames = clone(request.frames), offsets = clone(request.offsets) } end },
+    renderer = { render = function(request)
+      renders[#renders + 1] = clone(request)
+      return { frames = clone(request.frames), offsets = clone(request.offsets) }
+    end },
     filesystem = { finalizePreview = function() return true end, publishActive = function() return true end,
       removeFile = function() return true end, removeOwned = function() return true end },
     makePropertyTable = function() return {} end,
@@ -147,7 +151,18 @@ local function modalRuntime(modalResult)
       assert(spec.contents and spec.actionVerb == "确认" and spec.cancelVerb == "取消", "review must present the real modal")
       return modalResult
     end,
+    renders = renders,
   }
+end
+
+local function findButton(node, title)
+  if type(node) ~= "table" then return nil end
+  if node.kind == "push_button" and node.title == title then return node end
+  for _, value in pairs(node) do
+    local hit = findButton(value, title)
+    if hit then return hit end
+  end
+  return nil
 end
 
 do
@@ -158,6 +173,58 @@ do
   assert(canceled.status == "canceled" and next(canceled, "status") == nil, "review canceled schema mismatch")
   local invalid = Agent.review({}, { frames = {} }, modalRuntime("ok"))
   assert(invalid.status == "error" and type(invalid.error) == "string", "review error schema mismatch")
+end
+
+-- initialOffsets 提供非零初始值时，首帧渲染请求与确认结果都等于初始值（字符串数字可解析，非法键按 0）
+do
+  local rt = modalRuntime("ok")
+  local confirmed = Agent.review({}, { frames = { { left = 1 } }, thumbnailPath = "/thumb.jpg",
+    sourceWidth = 100, sourceHeight = 200, title = "Preview",
+    initialOffsets = { topPx = 5, bottomPx = -3, leftPx = "7", rightPx = "abc" } }, rt)
+  assert(confirmed.status == "confirmed", "initialOffsets request must confirm")
+  local offsets = confirmed.offsets
+  assert(offsets.topPx == 5 and offsets.bottomPx == -3 and offsets.leftPx == 7 and offsets.rightPx == 0,
+    "result.offsets must echo sanitized initialOffsets")
+  assert(#rt.renders == 1, "initial offsets must render exactly one first frame")
+  local first = rt.renders[1].offsets
+  assert(first.topPx == 5 and first.bottomPx == -3 and first.leftPx == 7 and first.rightPx == 0,
+    "first frame render request must carry initial offsets")
+end
+
+-- 非有限初始值按 0 处理；initialOffsets 非 table 时请求被拒绝
+do
+  local rt = modalRuntime("ok")
+  local confirmed = Agent.review({}, { frames = { { left = 1 } }, thumbnailPath = "/thumb.jpg",
+    sourceWidth = 100, sourceHeight = 200, title = "Preview",
+    initialOffsets = { topPx = 0 / 0, bottomPx = math.huge, leftPx = -math.huge } }, rt)
+  assert(confirmed.status == "confirmed" and confirmed.offsets.topPx == 0
+    and confirmed.offsets.bottomPx == 0 and confirmed.offsets.leftPx == 0 and confirmed.offsets.rightPx == 0,
+    "non-finite initialOffsets must collapse to zero")
+  local bad = Agent.review({}, { frames = { { left = 1 } }, thumbnailPath = "/thumb.jpg",
+    sourceWidth = 100, sourceHeight = 200, title = "Preview", initialOffsets = 5 }, modalRuntime("ok"))
+  assert(bad.status == "error" and type(bad.error) == "string", "non-table initialOffsets must be rejected")
+end
+
+-- 初始偏移非零时点击「重置」：props 归零，确认结果四个偏移全部为零
+do
+  local rt = modalRuntime("ok")
+  local present = rt.presentModalDialog
+  rt.presentModalDialog = function(self, spec)
+    local button = findButton(spec.contents, "重置")
+    assert(button and type(button.action) == "function", "reset button must exist in dialog")
+    button.action()
+    return present(self, spec)
+  end
+  local confirmed = Agent.review({}, { frames = { { left = 1 } }, thumbnailPath = "/thumb.jpg",
+    sourceWidth = 100, sourceHeight = 200, title = "Preview",
+    initialOffsets = { topPx = 5, bottomPx = -3, leftPx = 7, rightPx = 9 } }, rt)
+  assert(confirmed.status == "confirmed", "reset flow must still confirm")
+  local offsets = confirmed.offsets
+  assert(offsets.topPx == 0 and offsets.bottomPx == 0 and offsets.leftPx == 0 and offsets.rightPx == 0,
+    "Reset must zero all four confirmed offsets")
+  local last = rt.renders[#rt.renders].offsets
+  assert(last.topPx == 0 and last.bottomPx == 0 and last.leftPx == 0 and last.rightPx == 0,
+    "Reset must schedule a zero-offset render generation")
 end
 
 print("preview agent tests passed")

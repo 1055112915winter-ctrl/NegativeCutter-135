@@ -50,8 +50,9 @@ payload="$stage/payload/Library/Application Support/NegativeCutter"
 mkdir -p "$payload"
 ditto "$SOURCE_PLUGIN" "$payload/NegativeCutter-135.lrplugin"
 ENGINE_ROOT="$payload/NegativeCutter-135.lrplugin/NegativeCutter"
+# ENGINE_ROOT is a PyInstaller onedir, not an .app bundle. Signing the
+# directory itself creates an invalid resource seal; sign each Mach-O only.
 "$ROOT/scripts/sign_macos_tree.sh" --root "$ENGINE_ROOT" --identity "$APPLICATION_IDENTITY"
-codesign --force --options runtime --timestamp --sign "$APPLICATION_IDENTITY" "$ENGINE_ROOT"
 "$ROOT/scripts/verify_macos_artifact.sh" --root "$ENGINE_ROOT" \
   --arch "${NEGATIVECUTTER_TARGET_ARCH:-$(uname -m)}" \
   --min-macos "${NEGATIVECUTTER_MIN_MACOS_VERSION:-14.0}" \

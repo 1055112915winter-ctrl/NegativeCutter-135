@@ -28,7 +28,14 @@ FILM_FORMATS = {
     "6x8": FilmFormat("6x8", "120", 8 / 6, "120 6x8", 9),
     "6x9": FilmFormat("6x9", "120", 3 / 2, "120 6x9", 8),
     "4x5": FilmFormat("4x5", "sheet", 5 / 4, "4x5 sheet film", 1),
+    # Instax mini card 86 x 54 mm; square cards are detected by the same
+    # instant pipeline regardless of this reference ratio.
+    "instax": FilmFormat("instax", "instant", 86 / 54, "Instax / 拍立得", None),
 }
+
+INSTANT_FORMAT_CODES = frozenset(
+    code for code, spec in FILM_FORMATS.items() if spec.family == "instant"
+)
 
 MEDIUM_FORMAT_CODES = frozenset(
     code for code, spec in FILM_FORMATS.items() if spec.family == "120"

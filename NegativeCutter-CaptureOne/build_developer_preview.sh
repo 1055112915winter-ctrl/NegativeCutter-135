@@ -54,8 +54,15 @@ fi
 }
 
 mkdir -p "$STAGE/bin" "$STAGE/negativecutter_captureone" "$STAGE/scripts" "$STAGE/engine"
-cp "$SCRIPT_DIR/install.sh" "$SCRIPT_DIR/README.md" "$SCRIPT_DIR/HOST_CAPABILITIES.md" "$STAGE/"
-cp "$SCRIPT_DIR/bin/negativecutter-captureone" "$STAGE/bin/"
+cp "$SCRIPT_DIR/install.sh" "$SCRIPT_DIR/README.md" "$SCRIPT_DIR/HOST_CAPABILITIES.md" \
+  "$REPOSITORY_ROOT/packaging/unnotarized/READ-ME-FIRST.txt" "$STAGE/"
+# Freeze the host bridge so the package does not need /usr/bin/python3 or
+# Command Line Tools on the target Mac.
+BRIDGE_ROOT="$TEMP_ROOT/bridge"
+python3 -m PyInstaller --noconfirm --clean \
+  --distpath "$BRIDGE_ROOT/dist" --workpath "$BRIDGE_ROOT/work" \
+  "$SCRIPT_DIR/negativecutter-captureone.spec"
+cp "$BRIDGE_ROOT/dist/negativecutter-captureone" "$STAGE/bin/negativecutter-captureone"
 cp "$SCRIPT_DIR/negativecutter_captureone/"*.py "$STAGE/negativecutter_captureone/"
 cp "$SCRIPT_DIR/scripts/"*.applescript "$STAGE/scripts/"
 /usr/bin/ditto "$ENGINE_SOURCE" "$STAGE/engine"

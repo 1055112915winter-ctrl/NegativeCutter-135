@@ -20,13 +20,15 @@
 - **120 各画幅**：支持单排 645、6×6、6×7、6×8、6×9
 - **旋转安全**：不可信或超过 3° 的角度不会写入最终裁切
 - **单一检测核心**：APP 与 Lightroom 使用同一份算法源码
+- **除尘是独立产品**：NegativeCutter Dust 提供独立 App 与 Lightroom 插件，裁切端不再包含除尘
+- **Instax／拍立得**：独立 APP 支持卡片检测、整张卡片或仅照片区域的透视导出；尘点修复请用 NegativeCutter Dust
 - **边缘白边消除**：收紧-only 约束 + 安全边距
 - **赞助支持**：内置赞赏码入口，支持插件持续开发
 - **问题反馈**：一键提交使用反馈
 
 ## 系统要求
 
-- macOS 14.0+；下载与设备匹配的 `arm64` 或 `x86_64` 安装器。只有 Release 清单明确标为 `universal2` 时才可混用架构。
+- macOS 14.0+；本次开发预览只提供 Apple 芯片（`arm64`）包，Intel 构建暂未提供。只有 Release 清单明确标为 `universal2` 时才可混用架构。
 - Adobe Lightroom Classic 10.0+
 - 135 或单排 120 胶片扫描长条图（DNG / TIFF）
 
@@ -36,19 +38,23 @@
 
 ### 当前开发预览
 
-`2.4.8`（Lightroom / APP）与 `0.1.1`（Capture One）提供 macOS arm64
-未公证开发预览，文件名包含 `UNNOTARIZED-DEVELOPER-PREVIEW`。
-这些包没有 Developer ID 签名或 Apple 公证，macOS 可能阻止运行；仅供测试，
-不承诺其他 Mac 上的安装体验。查看包内 `READ-ME-FIRST.txt` 或 Capture One README。
+`2.5.0`（Lightroom / APP）与 `0.1.1`（Capture One）提供 macOS arm64
+**无 Developer ID 签名、未公证**的开发预览，文件名包含 `UNNOTARIZED-DEVELOPER-PREVIEW`。
+这些包只有 ad-hoc 完整性签名，没有 Apple 公证，macOS 会阻止第一次运行；仅供测试，
+不承诺其他 Mac 上的安装体验。放行步骤见包内 `READ-ME-FIRST.txt`：
+独立 App 在「系统设置 → 隐私与安全性」点「仍要打开」；Lightroom 插件需对插件自己的
+`NegativeCutter` 目录定向解除隔离。不要对 `~` 或 `/` 批量执行 `xattr -dr`，也不要关闭 Gatekeeper。
 
-### 一键安装（推荐）
+### 一键安装（仅限已公证的正式版）
 
-1. 从 [Releases](https://github.com/1055112915winter-ctrl/NegativeCutter-135/releases) 下载匹配架构、已公证的 `.pkg`
+若 Release 提供已由 Developer ID 签名并公证的 `.pkg`：
+
+1. 从 [Releases](https://github.com/1055112915winter-ctrl/NegativeCutter-135/releases) 下载匹配架构的 `.pkg`
 2. 双击安装器并完成安装；安装前会执行引擎自检
 3. 重启 Lightroom Classic
 4. 菜单：`文件 → 增效工具管理器`，确认状态为「正在运行」
 
-若 Release 仅提供 ZIP，按 [插件安装指南](NegativeCutter-135.lrplugin/INSTALL.md) 使用其顶层 `install.sh`；ZIP 不是 stapled 安装器，不要手动清除 quarantine。
+当前 v2.5.0 开发预览**没有** `.pkg`，请按 [插件安装指南](NegativeCutter-135.lrplugin/INSTALL.md) 使用 ZIP 顶层 `install.sh`；ZIP 是 ad-hoc 签名、未公证的预览包，不是 stapled 安装器。
 
 ### 手动安装
 
@@ -59,14 +65,14 @@
 ### 单次检测
 
 1. 在 Lightroom Classic **图库模块**或**修改照片模块**中选中扫描文件
-2. 菜单：`文件 → 增效工具额外命令 → NegativeCutter → 检测胶片帧`
+2. 菜单：`文件 → 增效工具额外信息 → 检测胶片帧`
 3. 选择胶片画幅；自动检测画幅时帧数默认自动，也可手动指定
 4. 点击「开始检测」
 
 ### 批量处理
 
 1. 选中多张照片
-2. 菜单：`文件 → 增效工具额外命令 → NegativeCutter → 批量处理`
+2. 菜单：`文件 → 增效工具额外信息 → 批量处理`
 3. 保持自动检测，或手动指定整批使用的帧数
 4. 点击「开始批量处理」
 
@@ -76,8 +82,8 @@ Lightroom SDK 不支持插件内置全局快捷键。通过 macOS 系统设置�
 
 **系统设置 → 键盘 → 键盘快捷键 → App 快捷键**
 
-- `文件->增效工具额外命令->NegativeCutter->检测胶片帧`
-- `文件->增效工具额外命令->NegativeCutter->批量处理`
+- `文件->增效工具额外信息->检测胶片帧`
+- `文件->增效工具额外信息->批量处理`
 
 ## 技术架构
 

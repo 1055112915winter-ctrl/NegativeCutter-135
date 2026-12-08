@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import tempfile
@@ -45,7 +46,11 @@ class GuiFrameEditingTest(unittest.TestCase):
         cls.app.setStyleSheet(build_stylesheet())
 
     def setUp(self):
-        self.window = MainWindow()
+        # 隔离真实 ~/.negativecutter，避免本机 settings.json 影响控件默认值
+        self._home_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._home_tmp.cleanup)
+        with patch("pathlib.Path.home", return_value=Path(self._home_tmp.name)):
+            self.window = MainWindow()
         self.window._img_w = 100
         self.window._img_h = 100
 
@@ -262,6 +267,98 @@ class GuiFrameEditingTest(unittest.TestCase):
         )
         self.assertEqual(self.window._frames, [detected])
         self.assertIn("低置信度", self.window._status.currentMessage())
+
+
+class GlobalAdjustSettingsTest(unittest.TestCase):
+    """全局调整默认值持久化：应用后写入 settings.json，新实例启动时恢复。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyleSheet(build_stylesheet())
+
+    def setUp(self):
+        self._home_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._home_tmp.cleanup)
+        self._home = Path(self._home_tmp.name)
+        self._home_patch = patch("pathlib.Path.home", return_value=self._home)
+        self._home_patch.start()
+        self.addCleanup(self._home_patch.stop)
+        self.window = self._make_window()
+
+    def tearDown(self):
+        self.window.close()
+
+    def _make_window(self) -> MainWindow:
+        window = MainWindow()
+        window._img_w = 100
+        window._img_h = 100
+        window._frames = [_frame(1, 20, 80)]
+        window._update_export_buttons()
+        return window
+
+    def _settings_path(self) -> Path:
+        return self._home / ".negativecutter" / "settings.json"
+
+    def test_apply_writes_settings_file(self):
+        self.window._adj_px.setValue(-15)
+        self.window._adj_dir.setCurrentText("左")
+
+        self.window._on_global_adjust()
+
+        # 负数 = 向内收缩：左边界右移 15px
+        self.assertEqual(self.window._frames[0]["left"], 35)
+        data = json.loads(self._settings_path().read_text(encoding="utf-8"))
+        self.assertEqual(data["global_adjust_px"], -15)
+        self.assertEqual(data["global_adjust_direction"], "左")
+        # tuning.json 仍按原行为记录
+        self.assertTrue((self._home / ".negativecutter" / "tuning.json").exists())
+
+    def test_new_instance_restores_persisted_values(self):
+        self.window._adj_px.setValue(30)
+        self.window._adj_dir.setCurrentText("下")
+        self.window._on_global_adjust()
+        self.window.close()
+
+        restored = self._make_window()
+        self.addCleanup(restored.close)
+
+        self.assertEqual(restored._adj_px.value(), 30)
+        self.assertEqual(restored._adj_dir.currentText(), "下")
+
+    def test_corrupt_settings_fall_back_to_defaults(self):
+        self._settings_path().parent.mkdir(parents=True, exist_ok=True)
+        self._settings_path().write_text("{not json", encoding="utf-8")
+        self.window.close()
+
+        fresh = self._make_window()
+        self.addCleanup(fresh.close)
+
+        self.assertEqual(fresh._adj_px.value(), 0)
+        self.assertEqual(fresh._adj_dir.currentText(), "全部")
+
+    def test_invalid_settings_values_are_sanitized(self):
+        self._settings_path().parent.mkdir(parents=True, exist_ok=True)
+        self._settings_path().write_text(
+            json.dumps(
+                {"global_adjust_px": 9999, "global_adjust_direction": "斜向"}
+            ),
+            encoding="utf-8",
+        )
+        self.window.close()
+
+        fresh = self._make_window()
+        self.addCleanup(fresh.close)
+
+        self.assertEqual(fresh._adj_px.value(), 200)
+        self.assertEqual(fresh._adj_dir.currentText(), "全部")
+
+    def test_zero_adjust_does_not_write_settings(self):
+        self.window._adj_px.setValue(0)
+
+        self.window._on_global_adjust()
+
+        self.assertFalse(self._settings_path().exists())
 
 
 if __name__ == "__main__":

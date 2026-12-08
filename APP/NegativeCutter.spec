@@ -47,6 +47,7 @@ a = Analysis(
         'negativecutter_core.medium_format',
         'negativecutter_core.errors',
         'negativecutter_core.dust',
+        'negativecutter_core.polaroid',
         # GUI modules
         'filmcrop.gui',
         'filmcrop.gui.main_window',
@@ -161,7 +162,7 @@ a = Analysis(
         'pydoc',
         'doctest',
         'optparse',
-        'calendar',
+        # calendar is required by email.utils via the xml.sax / urllib chain.
         'ftplib',
         'smtplib',
         'xmlrpc',
@@ -232,8 +233,8 @@ app = BUNDLE(
     info_plist={
         'CFBundleName': 'NegativeCutter',
         'CFBundleDisplayName': 'NegativeCutter',
-        'CFBundleShortVersionString': '2.4.8',
-        'CFBundleVersion': '2.4.8',
+        'CFBundleShortVersionString': '2.5.0',
+        'CFBundleVersion': '2.5.0',
         'NSHighResolutionCapable': True,
         'LSMinimumSystemVersion': os.environ.get('NEGATIVECUTTER_MIN_MACOS_VERSION', '14.0'),
     },

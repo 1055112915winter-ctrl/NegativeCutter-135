@@ -32,7 +32,10 @@ class TestCommandContractTests(unittest.TestCase):
         self.assertIn("NEGATIVECUTTER_TEST_DNG", source)
         self.assertIn("NEGATIVECUTTER_TEST_120_A", source)
         self.assertIn("NEGATIVECUTTER_TEST_120_B", source)
+        self.assertIn("NEGATIVECUTTER_TEST_POLAROID_MINI", source)
+        self.assertIn("NEGATIVECUTTER_TEST_POLAROID_MIXED", source)
         self.assertIn("tests.test_real_135_fixtures", source)
+        self.assertIn("tests.test_real_polaroid_fixtures", source)
         self.assertIn("tests.test_medium_format_pixel_accuracy", source)
         self.assertIn("test_auto_frame_detection.py", source)
         self.assertIn("test_medium_format_real_fixtures.py", source)
@@ -52,8 +55,10 @@ class TestCommandContractTests(unittest.TestCase):
             "test_core_compatibility.py",
             "test_detector_dead_code.py",
             "test_development_tools.py",
+            "test_dust_app.py",
             "test_dust_cli.py",
             "test_dust_core.py",
+            "test_dust_stripes.py",
             "test_error_taxonomy.py",
             "test_format_api_routing.py",
             "test_format_registry.py",
@@ -66,6 +71,7 @@ class TestCommandContractTests(unittest.TestCase):
             "test_medium_format_gap_refinement.py",
             "test_orientation_contract.py",
             "test_package_app.py",
+            "test_polaroid.py",
             "test_refine_boundary_pairs.py",
             "test_rotation_safety.py",
             "test_routing_signal_features.py",
@@ -78,6 +84,7 @@ class TestCommandContractTests(unittest.TestCase):
             "test_135_pixel_accuracy.py",
             "test_medium_format_pixel_accuracy.py",
             "test_real_135_fixtures.py",
+            "test_real_polaroid_fixtures.py",
             "test_rotation_truth.py",
         }
         self.assertEqual(root_tests, deterministic | fixture)

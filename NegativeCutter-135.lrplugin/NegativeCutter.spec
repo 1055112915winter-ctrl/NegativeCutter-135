@@ -39,6 +39,7 @@ a = Analysis(
         'negativecutter_core.medium_format',
         'negativecutter_core.errors',
         'negativecutter_core.dust',
+        'negativecutter_core.polaroid',
         # rawpy + LibRaw for DNG decoding
         'rawpy',
         # PIL image plugins (lazy-loaded, must be explicit for PyInstaller)
@@ -139,7 +140,7 @@ a = Analysis(
         'pydoc',
         'doctest',
         'optparse',
-        'calendar',
+        # calendar is required by email.utils via the xml.sax / urllib chain.
         'ftplib',
         'smtplib',
         'xmlrpc',

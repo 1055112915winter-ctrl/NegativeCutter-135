@@ -13,6 +13,10 @@ CONSOLE_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory | awk '{pri
 [[ -n "$CONSOLE_HOME" && -d "$CONSOLE_HOME" ]] || { echo "NegativeCutter: cannot resolve user home" >&2; exit 1; }
 ENGINE="$PAYLOAD/NegativeCutter/NegativeCutter"
 [[ -x "$ENGINE" ]] || { echo "NegativeCutter: package engine is not executable" >&2; exit 1; }
+codesign --verify --deep --strict "$ENGINE" || {
+  echo "NegativeCutter: package engine signature is invalid" >&2
+  exit 1
+}
 
 self_test="$($ENGINE --self-test 2>&1)" || { echo "NegativeCutter: engine self-test failed: $self_test" >&2; exit 1; }
 python3 - "$self_test" <<'PY'
@@ -43,6 +47,10 @@ rollback() {
 trap rollback EXIT
 
 ditto "$PAYLOAD" "$STAGED"
+codesign --verify --deep --strict "$STAGED/NegativeCutter/NegativeCutter" || {
+  echo "NegativeCutter: staged engine signature is invalid" >&2
+  exit 1
+}
 if [[ -e "$TARGET" ]]; then mv "$TARGET" "$BACKUP"; fi
 mv "$STAGED" "$TARGET"
 chown -R "$CONSOLE_USER:$(id -g "$CONSOLE_USER")" "$TARGET"

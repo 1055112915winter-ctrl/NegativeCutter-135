@@ -25,3 +25,32 @@
 Equal ratios are not aliases: 35mm and 6x9 use different detector families.
 Multi-row scans and 110 film remain unsupported until real fixtures and a
 separate detection model exist.
+
+## Instant film (Instax / 拍立得)
+
+| Code | Family | Ratio | Scope |
+|---|---|---:|---|
+| `instax` | instant | 86:54 (mini card) | loose cards on a scanner bed |
+
+Instant film does not use the strip detector. When `analyze_image` resolves
+`film_format` to family `instant`, it routes to
+`negativecutter_core.polaroid.detect_polaroid_cards`, which finds each
+white-bordered card as a bright quadrilateral (mini and square cards share
+this path). Each card becomes one standard frame dict (bounding box +
+`relative*` fields) plus instant-specific metadata:
+
+- `corners`: card quad in TL/TR/BR/BL order, full-image pixels — a
+  perspective crop target, not an axis-aligned box.
+- `photoBox`: quad of the photo area inside the white border, or `None`.
+- `cropAngle`: per-card skew in degrees; the top-level `cropAngle` is the
+  median across cards.
+
+Low-confidence results follow the same needsReview fuse as the film
+pipelines: suspicious coordinates are withheld unless
+`include_review_frames` is set.
+
+The `/crop` API endpoint rectifies any frame carrying `corners` with
+`polaroid.rectify_card` (perspective warp); the per-frame `cropTarget`
+field (`"card"`, default, or `"photo"`) selects the full card or the
+borderless photo. Frames without `corners` still go through the legacy
+axis-aligned `crop_and_save` path.

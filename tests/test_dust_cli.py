@@ -23,6 +23,14 @@ def _make_dusted_tiff(path: Path, spots=((100, 100), (300, 250))) -> None:
     cv2.imwrite(str(path), img)
 
 
+def _make_striped_tiff(path: Path) -> None:
+    y = np.linspace(90, 130, 400, dtype=np.float32)[:, None]
+    x = np.linspace(0, 20, 500, dtype=np.float32)[None, :]
+    img = np.dstack([y + x] * 3).astype(np.uint8)
+    img[:, 250:252] = np.clip(img[:, 250:252].astype(int) + 45, 0, 255)
+    cv2.imwrite(str(path), img)
+
+
 def _run_dust(*args):
     return subprocess.run(
         [sys.executable, str(ENGINE), "--dust-remove", *args],
@@ -62,6 +70,97 @@ class DustRemoveCliTest(unittest.TestCase):
             payload = json.loads(proc.stdout)
             self.assertEqual(payload["spotCount"], 0)
             self.assertTrue(dst.is_file())
+
+    def test_stripes_flag_repairs_vertical_stripe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "in.tif"
+            dst = Path(tmp) / "out.tif"
+            _make_striped_tiff(src)
+            proc = _run_dust("--input", str(src), "--output", str(dst),
+                             "--stripes")
+
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertGreaterEqual(payload["stripeBands"], 1)
+            self.assertGreater(payload["stripePixels"], 0)
+
+            repaired = cv2.imread(str(dst))
+            self.assertIsNotNone(repaired)
+            self.assertLess(abs(int(repaired[200, 250, 0]) - int(repaired[200, 246, 0])), 10)
+
+    def test_release_smoke_fixture_repairs_dust_and_stripe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "in.png"
+            dst = Path(tmp) / "out.png"
+            img = np.full((300, 400, 3), (120, 110, 130), dtype=np.uint8)
+            cv2.circle(img, (200, 150), 3, (255, 255, 255), -1)
+            cv2.circle(img, (300, 200), 4, (0, 0, 0), -1)
+            img[:, 99:101] = (165, 155, 175)
+            cv2.imwrite(str(src), img)
+            proc = _run_dust("--input", str(src), "--output", str(dst), "--stripes")
+
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertGreaterEqual(payload["spotCount"], 2)
+            self.assertGreaterEqual(payload["stripeBands"], 1)
+            repaired = cv2.imread(str(dst))
+            self.assertLess(int(repaired[150, 200, 0]), 200)
+            self.assertGreater(int(repaired[200, 300, 0]), 40)
+            self.assertLess(abs(int(repaired[120, 100, 0]) - int(repaired[120, 90, 0])), 10)
+
+    def test_combined_dust_and_stripes_are_both_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "in.tif"
+            dst = Path(tmp) / "out.tif"
+            _make_dusted_tiff(src)
+            img = cv2.imread(str(src))
+            img[:, 250:252] = np.clip(img[:, 250:252].astype(int) + 45, 0, 255)
+            cv2.imwrite(str(src), img)
+            proc = _run_dust("--input", str(src), "--output", str(dst), "--stripes")
+
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["spotCount"], 2)
+            self.assertGreaterEqual(payload["stripeBands"], 1)
+            repaired = cv2.imread(str(dst))
+            self.assertLess(int(repaired[100, 100, 0]), 200)
+            self.assertLess(int(repaired[250, 300, 0]), 200)
+            self.assertLess(abs(int(repaired[200, 250, 0]) - int(repaired[200, 246, 0])), 10)
+
+    def test_stripe_only_mode_leaves_dust_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "in.tif"
+            dst = Path(tmp) / "out.tif"
+            _make_dusted_tiff(src)
+            img = cv2.imread(str(src))
+            img[:, 250:252] = np.clip(img[:, 250:252].astype(int) + 45, 0, 255)
+            cv2.imwrite(str(src), img)
+            proc = _run_dust("--input", str(src), "--output", str(dst),
+                             "--stripes", "--no-dust")
+
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["spotCount"], 0)
+            self.assertEqual(payload["maskedPixels"], 0)
+            self.assertGreaterEqual(payload["stripeBands"], 1)
+            repaired = cv2.imread(str(dst))
+            self.assertGreater(int(repaired[100, 100, 0]), 200)
+            self.assertLess(abs(int(repaired[200, 250, 0]) - int(repaired[200, 246, 0])), 10)
+
+    def test_without_stripes_flag_stripe_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "in.tif"
+            dst = Path(tmp) / "out.tif"
+            _make_striped_tiff(src)
+            proc = _run_dust("--input", str(src), "--output", str(dst))
+
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["stripePixels"], 0)
+
+            repaired = cv2.imread(str(dst))
+            self.assertIsNotNone(repaired)
+            self.assertGreater(int(repaired[200, 250, 0]) - int(repaired[200, 246, 0]), 30)
 
     def test_missing_input_returns_file_not_found_taxonomy(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -10,10 +10,10 @@
   Scope: covers the JSON shapes produced by detect_thumb.py and the
   filmcrop_e2e.json watch sidecar — objects, arrays, numbers (int/float/
   negative), booleans, double-quoted strings.
-  Does NOT support: \uXXXX decoding (escapes left as raw bytes — fine for
-  current callers since affected fields like _diag.detectorPath are pass-
-  through only), embedded \" inside strings, null in nested positions
-  (returned as nil → key removed).
+  Strings decode standard escapes (\" \\ \/ \b \f \n \r \t) and \uXXXX,
+  including surrogate pairs; non-ASCII paths from the engine arrive as
+  \uXXXX and must decode back to UTF-8 for path comparisons.
+  Does not support: null in nested positions (returned as nil → key removed).
 
   A copy lives at tests/mock_sdk/json.lua for vanilla-lua test runs.
 ]]--
@@ -31,16 +31,68 @@ end
 
 local parse_value
 
+local SIMPLE_ESCAPES = {
+  ['"'] = '"', ['\\'] = '\\', ['/'] = '/',
+  b = '\b', f = '\f', n = '\n', r = '\r', t = '\t',
+}
+
+local function utf8_encode(cp)
+  if cp <= 0x7F then
+    return string.char(cp)
+  elseif cp <= 0x7FF then
+    return string.char(0xC0 + math.floor(cp / 0x40), 0x80 + cp % 0x40)
+  elseif cp <= 0xFFFF then
+    return string.char(
+      0xE0 + math.floor(cp / 0x1000),
+      0x80 + math.floor(cp / 0x40) % 0x40,
+      0x80 + cp % 0x40
+    )
+  end
+  return string.char(
+    0xF0 + math.floor(cp / 0x40000),
+    0x80 + math.floor(cp / 0x1000) % 0x40,
+    0x80 + math.floor(cp / 0x40) % 0x40,
+    0x80 + cp % 0x40
+  )
+end
+
 local function parse_string(s, i)
   -- assumes s:sub(i,i) == '"'
+  local out = {}
   local j = i + 1
   while j <= #s do
     local c = s:sub(j, j)
     if c == '\\' then
-      j = j + 2  -- skip escape (best-effort, no decode)
+      local esc = s:sub(j + 1, j + 1)
+      if esc == 'u' then
+        local hex = s:sub(j + 2, j + 5)
+        if not hex:match('^%x%x%x%x$') then
+          error("bad unicode escape at " .. j)
+        end
+        local cp = tonumber(hex, 16)
+        j = j + 6
+        if cp >= 0xD800 and cp <= 0xDBFF then
+          local low = s:sub(j, j + 5):match('^\\u(%x%x%x%x)$')
+          if low then
+            low = tonumber(low, 16)
+            if low >= 0xDC00 and low <= 0xDFFF then
+              cp = 0x10000 + (cp - 0xD800) * 0x400 + (low - 0xDC00)
+              j = j + 6
+            end
+          end
+        end
+        out[#out + 1] = utf8_encode(cp)
+      elseif SIMPLE_ESCAPES[esc] then
+        out[#out + 1] = SIMPLE_ESCAPES[esc]
+        j = j + 2
+      else
+        out[#out + 1] = esc
+        j = j + 2
+      end
     elseif c == '"' then
-      return s:sub(i + 1, j - 1), j + 1
+      return table.concat(out), j + 1
     else
+      out[#out + 1] = c
       j = j + 1
     end
   end

@@ -36,7 +36,9 @@ class CoreCompatibilityTests(unittest.TestCase):
                 self.assertIn("negativecutter_core.rotation", source)
                 self.assertIn("negativecutter_core.formats", source)
                 self.assertIn("negativecutter_core.dust", source)
+                self.assertIn("negativecutter_core.polaroid", source)
                 self.assertRegex(source, r"pathex=.*src")
+                self.assertNotRegex(source, r"['\"]calendar['\"]\s*,")
 
     def test_app_detector_is_the_canonical_core_module(self):
         detector = _import_product_detector(ROOT / "APP")

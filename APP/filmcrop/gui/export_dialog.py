@@ -112,13 +112,14 @@ class ExportDialog(QDialog):
         default_format: str = "TIFF",
         default_color_space: str = "sRGB",
         default_jpeg_quality: int = 95,
-        dust_count: int = 0,
+        instant_count: int = 0,
+        instant_photo_available: bool = False,
     ):
         super().__init__(parent)
         self.setWindowTitle("导出裁切图像")
         self.setMinimumWidth(360)
         self._image_path = image_path
-        self._dust_count = max(0, int(dust_count))
+        self._instant_count = max(0, int(instant_count))
         default_format, default_color_space, default_jpeg_quality = self._load_defaults(
             default_format,
             default_color_space,
@@ -154,23 +155,24 @@ class ExportDialog(QDialog):
         self._color_space_combo.setMinimumWidth(120)
         layout.addRow("色彩空间:", self._color_space_combo)
 
+        self._instant_target_combo = None
+        if self._instant_count > 0:
+            self._instant_target_combo = QComboBox()
+            self._instant_target_combo.addItem("整张卡片（保留白边）", "card")
+            if instant_photo_available:
+                self._instant_target_combo.addItem("仅照片区域（去除白边）", "photo")
+            else:
+                self._instant_target_combo.setToolTip(
+                    "部分卡片未识别出照片区域，本次仅可导出整张卡片"
+                )
+            layout.addRow("拍立得裁切:", self._instant_target_combo)
+
         self._save_defaults_check = QCheckBox("将当前选项设为默认")
         self._save_defaults_check.setMinimumHeight(40)
         self._save_defaults_check.setToolTip(
             "点击“导出”后保存格式、JPEG 质量和色彩空间；输出目录仍按当前图像确定"
         )
         layout.addRow(self._save_defaults_check)
-
-        self._dust_check = QCheckBox(
-            f"导出时去除尘点（已标记 {self._dust_count} 处）"
-        )
-        self._dust_check.setMinimumHeight(40)
-        self._dust_check.setToolTip(
-            "先在主界面运行“尘点预览”并确认标记；此处勾选后逐帧修补再写出"
-        )
-        self._dust_check.setChecked(self._dust_count > 0)
-        self._dust_check.setEnabled(self._dust_count > 0)
-        layout.addRow(self._dust_check)
 
         self._output_dir_edit = QLabel()
         self._output_dir_edit.setWordWrap(True)
@@ -231,7 +233,8 @@ class ExportDialog(QDialog):
             "quality": self._quality_spin.value(),
             "color_space": cs_map.get(self._color_space_combo.currentText(), "sRGB"),
             "output_dir": self._output_dir,
-            "dust_remove": bool(
-                self._dust_count > 0 and self._dust_check.isChecked()
+            "crop_target": (
+                self._instant_target_combo.currentData()
+                if self._instant_target_combo is not None else "card"
             ),
         }

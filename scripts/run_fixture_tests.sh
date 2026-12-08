@@ -11,11 +11,15 @@ export NEGATIVECUTTER_TEST_DNG="$FIXTURES/raw0014.dng"
 export NEGATIVECUTTER_TEST_120_A="$FIXTURES/Untitled (3).tif"
 export NEGATIVECUTTER_TEST_120_B="$FIXTURES/未标题(1).tif"
 export NEGATIVECUTTER_TEST_135_DIR="$FIXTURES"
+export NEGATIVECUTTER_TEST_POLAROID_MINI="$FIXTURES/Image 1  2 4 6 9.jpg"
+export NEGATIVECUTTER_TEST_POLAROID_MIXED="$FIXTURES/Image 1  2 4 6 8 10  3 4 7 (4).jpg"
 
 for required in \
   "$NEGATIVECUTTER_TEST_DNG" \
   "$NEGATIVECUTTER_TEST_120_A" \
   "$NEGATIVECUTTER_TEST_120_B" \
+  "$NEGATIVECUTTER_TEST_POLAROID_MINI" \
+  "$NEGATIVECUTTER_TEST_POLAROID_MIXED" \
   "$NEGATIVECUTTER_TEST_135_DIR/52191.tif" \
   "$NEGATIVECUTTER_TEST_135_DIR/52194.tif" \
   "$NEGATIVECUTTER_TEST_135_DIR/SHD4001.tif" \
@@ -27,6 +31,7 @@ done
 cd "$ROOT"
 python3 -m unittest \
   tests.test_real_135_fixtures \
+  tests.test_real_polaroid_fixtures \
   tests.test_medium_format_pixel_accuracy \
   tests.test_135_pixel_accuracy \
   tests.test_rotation_truth \

@@ -5,6 +5,11 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 . "$ROOT/scripts/dev_env.sh"
 
+# Core-package tests import negativecutter_core; make src importable for
+# test modules that do not insert it into sys.path themselves.
+PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH
+
 # Keep fixture-backed tests out of the deterministic gate.  They are run by
 # run_fixture_tests.sh with their required assets and must not appear as an
 # apparently-green suite full of expected skips here.
@@ -17,8 +22,10 @@ for pattern in \
   test_core_compatibility.py \
   test_detector_dead_code.py \
   test_development_tools.py \
+  test_dust_app.py \
   test_dust_cli.py \
   test_dust_core.py \
+  test_dust_stripes.py \
   test_error_taxonomy.py \
   test_format_api_routing.py \
   test_format_registry.py \
@@ -32,6 +39,7 @@ for pattern in \
   test_medium_format_gap_refinement.py \
   test_orientation_contract.py \
   test_package_app.py \
+  test_polaroid.py \
   test_refine_boundary_pairs.py \
   test_rotation_safety.py \
   test_routing_signal_features.py \
@@ -56,6 +64,7 @@ done
 
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_applier_rotation_safety.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_error_center.lua
+python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_json_unicode.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_direction_align_fourway.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_process_agent_orientation.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_preview_agent.lua

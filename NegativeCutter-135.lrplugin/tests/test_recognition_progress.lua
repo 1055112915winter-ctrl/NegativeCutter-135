@@ -4,10 +4,11 @@ local realDofile, asyncBody = dofile, nil
 local ProcessAgent, PreviewAgent = {}, {}
 
 _G._PLUGIN = { path = pluginDir }
+_G.__mock_prefs = {}
 _G.import = function(name)
   if name == "LrLogger" then return function() return { enable = function() end, trace = function() end, error = function() end } end end
   if name == "LrPathUtils" then return { child = function(a, b) return a .. "/" .. b end } end
-  if name == "LrPrefs" then return { prefsForPlugin = function() return {} end } end
+  if name == "LrPrefs" then return { prefsForPlugin = function() return _G.__mock_prefs end } end
   if name == "LrTasks" then return { startAsyncTask = function(fn) asyncBody = fn end, pcall = pcall } end
   if name == "LrApplication" or name == "LrDialogs" or name == "LrView" or name == "LrProgressScope" then return {} end
   if name == "LrBinding" or name == "LrFunctionContext" then return {} end
@@ -127,6 +128,46 @@ do
   }
   assert(title == "NegativeCutter - 失败" and severity == "critical", "zero-success batch must be classified as failure")
   assert(body:match("创建 0 个虚拟副本") and body:match("错误 1 个"), "failure summary counts changed")
+end
+
+-- Per-photo preview seeds initialOffsets from prefs and persists confirmed offsets for the next photo.
+do
+  local p = progress(); local reviews = {}
+  _G.__mock_prefs.previewOffsetTopPx = 3
+  _G.__mock_prefs.previewOffsetLeftPx = -2
+  -- previewOffsetBottomPx / previewOffsetRightPx 故意缺省，应按 0 处理
+  ProcessAgent.detectPhoto = function(photo, options)
+    options.onStage("thumbnail"); options.onStage("recognition")
+    return { photo = photo, fileName = photo.name, thumbnailPath = "/thumb.jpg", sourceWidth = 100, sourceHeight = 60, frames = {{}} }
+  end
+  ProcessAgent.previewPayload = function(detection)
+    return { frames = detection.frames, sourceWidth = detection.sourceWidth, sourceHeight = detection.sourceHeight }
+  end
+  ProcessAgent.alignPreviewFrames = function(detection, frames) detection.frames = frames; return detection end
+  ProcessAgent.createVirtualCopies = function(_, _, options)
+    options.onStage("frame", 1, 1)
+    return { status = "success", createdCount = 1, attemptedFrames = 1, errors = {} }
+  end
+  PreviewAgent.review = function(_, request)
+    reviews[#reviews + 1] = request
+    return { status = "confirmed", offsets = { topPx = 5, bottomPx = -1, leftPx = 0, rightPx = 2 }, frames = request.frames }
+  end
+  local stats = Entry.runRecognition(catalog, photos, { previewMode = "per_photo" }, {}, { progress = p })
+  assert(#reviews == 2, "per-photo mode must review every photo")
+  local first = reviews[1].initialOffsets
+  assert(first.topPx == 3 and first.leftPx == -2 and first.bottomPx == 0 and first.rightPx == 0,
+    "initialOffsets must come from prefs with invalid values coerced to 0")
+  assert(_G.__mock_prefs.previewOffsetTopPx == 5 and _G.__mock_prefs.previewOffsetBottomPx == -1
+    and _G.__mock_prefs.previewOffsetLeftPx == 0 and _G.__mock_prefs.previewOffsetRightPx == 2,
+    "confirmed offsets must be persisted back to prefs")
+  local second = reviews[2].initialOffsets
+  assert(second.topPx == 5 and second.bottomPx == -1 and second.leftPx == 0 and second.rightPx == 2,
+    "second photo must start from the offsets confirmed on the first photo")
+  assert(stats.created == 2 and not stats.canceled and p.doneCalls == 1, "per-photo preview run accounting failed")
+  _G.__mock_prefs.previewOffsetTopPx = nil
+  _G.__mock_prefs.previewOffsetBottomPx = nil
+  _G.__mock_prefs.previewOffsetLeftPx = nil
+  _G.__mock_prefs.previewOffsetRightPx = nil
 end
 
 print("recognition progress tests passed")

@@ -1,0 +1,88 @@
+NegativeCutter 未公证开发预览 —— 安装与放行说明
+=================================================
+
+这个包没有 Apple 公证，也没有 Developer ID 签名，只有 ad-hoc 完整性签名，
+macOS 会阻止它第一次运行。这是预期行为，不是文件损坏，也不是下载没下完。
+按下面步骤放行一次即可。同一份说明随五个包分发：裁切 Lightroom 插件、
+裁切独立 App、除尘独立 App、除尘 Lightroom 插件和 Capture One 适配。
+
+统一原则：只对 NegativeCutter 自己的文件放行。不要执行
+  xattr -dr com.apple.quarantine ~
+  xattr -dr com.apple.quarantine /
+这类命令会清掉整台 Mac 的下载隔离记录，把其它本该被检查的文件一起放开。
+也不要关闭 Gatekeeper。
+
+
+一、独立 APP（NegativeCutter.app / NegativeCutter Dust.app）
+------------------------------------------------------------
+
+1. 把 NegativeCutter.app 或 NegativeCutter Dust.app 放进「应用程序」或任意测试目录。
+2. 双击一次，等系统弹出拦截提示后关掉提示。
+3. 打开「系统设置 → 隐私与安全性」，向下滚动，找到
+   “已阻止使用 <对应的 App 名称>，因为来自身份不明的开发者”，
+   点「仍要打开」，输入密码，再点「打开」。
+
+macOS 14 及更早版本可以跳过第 2、3 步：在 Finder 里右键 App → 打开 → 再点「打开」。
+
+如果「系统设置」里始终没有出现「仍要打开」，在终端执行（只针对这个 App）：
+
+  xattr -dr com.apple.quarantine "/Applications/NegativeCutter.app"
+
+  或
+
+  xattr -dr com.apple.quarantine "/Applications/NegativeCutter Dust.app"
+
+然后重新双击打开。
+
+
+二、Lightroom Classic 插件
+--------------------------
+
+1. 在解压目录的终端运行：
+
+     ./install.sh
+
+2. 重启 Lightroom Classic，打开「文件 → 增效工具管理器」，
+   确认 NegativeCutter 或 NegativeCutter 除尘已加载，且状态显示引擎自检通过。
+
+3. 引擎是命令行程序，系统不会为它弹出「仍要打开」按钮。
+   如果插件提示下面任一错误：
+
+     [SIGNATURE_OR_GATEKEEPER_BLOCKED]
+     [QUARANTINE_BLOCKED]
+
+   在终端对插件自己的引擎目录执行一次（默认安装位置，按实际插件二选一）：
+
+     xattr -dr com.apple.quarantine \
+       "$HOME/Library/Application Support/Adobe/Lightroom/Modules/NegativeCutter-135.lrplugin/NegativeCutter"
+
+     xattr -dr com.apple.quarantine \
+       "$HOME/Library/Application Support/Adobe/Lightroom/Modules/NegativeCutter-Dust.lrplugin/NegativeCutter"
+
+   然后重启 Lightroom。若安装到了别的目录，把路径换成实际的
+   NegativeCutter-135.lrplugin/NegativeCutter 或
+   NegativeCutter-Dust.lrplugin/NegativeCutter 目录。
+
+   仍失败时，重新运行 ./install.sh，并附上以下输出提交反馈：
+     codesign -dvvv <插件目录>/NegativeCutter/NegativeCutter
+     spctl -a -vvv -t exec <插件目录>/NegativeCutter/NegativeCutter
+     xattr -p com.apple.quarantine <插件目录>/NegativeCutter/NegativeCutter
+
+
+三、Capture One 适配
+--------------------
+
+安装步骤见包内 README.md 与 HOST_CAPABILITIES.md。
+如果脚本或引擎被系统拦截，按第二节第 3 步的方式，对安装目录里的
+engine 目录执行同样的 xattr 命令，然后重新启动 Capture One。
+
+
+四、撤销与校验
+--------------
+
+- 放行只作用于已解压的文件，不会修改系统设置；重新下载并解压即可恢复隔离状态。
+- 每个 ZIP 旁有 SHA256SUMS.txt，包内有 RELEASE-MANIFEST.sha256。
+
+    shasum -a 256 -c SHA256SUMS.txt
+
+- 再次强调：不要用 xattr -dr 处理整个用户目录或整个磁盘，也不要关闭 Gatekeeper。

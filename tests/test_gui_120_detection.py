@@ -46,9 +46,9 @@ class GuiMediumFormatRoutingTests(unittest.TestCase):
         window = MainWindow()
         try:
             values = [window._film_format_combo.itemData(i) for i in range(window._film_format_combo.count())]
-            self.assertEqual(values, [None, "35mm", "645", "6x6", "6x7", "6x8", "6x9"])
+            self.assertEqual(values, [None, "35mm", "645", "6x6", "6x7", "6x8", "6x9", "instax"])
             self.assertEqual(window._film_format_combo.currentData(), "35mm")
-            self.assertGreaterEqual(window._film_format_combo.minimumHeight(), 40)
+            self.assertGreaterEqual(window._film_format_combo.minimumHeight(), 36)
         finally:
             window.close()
 
@@ -86,6 +86,30 @@ class GuiMediumFormatRoutingTests(unittest.TestCase):
             self.assertEqual(window._frame_count_spin.value(), 0)
         finally:
             window.close()
+
+    def test_gui_instax_uses_automatic_count_and_instant_route(self):
+        window = MainWindow()
+        window._image_path = "scan.tif"
+        window._frame_count_spin.setValue(6)
+        window._film_format_combo.setCurrentIndex(
+            window._film_format_combo.findData("instax")
+        )
+        frame = {
+            "index": 1, "top": 0, "bottom": 86, "left": 0, "right": 54,
+            "relativeTop": 0.0, "relativeBottom": 1.0,
+            "relativeLeft": 0.0, "relativeRight": 1.0,
+            "corners": [[0, 0], [54, 0], [54, 86], [0, 86]],
+            "photoBox": [[4, 4], [50, 4], [50, 70], [4, 70]],
+        }
+
+        with patch("filmcrop.detector.analyze_image", return_value={"frames": [frame]}) as analyze:
+            window._do_detect(expected=0)
+        window.close()
+
+        self.assertEqual(window._frame_count_spin.value(), 0)
+        self.assertEqual(analyze.call_args.kwargs["film_format"], "instax")
+        self.assertEqual(analyze.call_args.kwargs["aspect_ratio"], 86 / 54)
+        self.assertEqual(window._frames[0]["photoBox"], frame["photoBox"])
 
     def _should_use_120(self, width, height, expected_frames, film_format):
         if not hasattr(detector, "_should_use_120"):

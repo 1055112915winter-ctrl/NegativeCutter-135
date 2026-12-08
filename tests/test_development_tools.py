@@ -64,7 +64,7 @@ class DevelopmentToolsTests(unittest.TestCase):
         import json
         result = subprocess.run([sys.executable, str(ROOT / "NegativeCutter-135.lrplugin/detect_thumb.py"),
                                  "--self-test"], capture_output=True, text=True, check=True)
-        self.assertEqual(json.loads(result.stdout)["version"], "2.4.8")
+        self.assertEqual(json.loads(result.stdout)["version"], "2.5.0")
 
 
 if __name__ == "__main__":

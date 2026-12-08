@@ -118,6 +118,28 @@ function RecognitionWorkflow.new(dependencies)
     end)
   end
 
+  -- 微调偏移持久化键（正数向外扩张，负数向内收缩），确认后写回，下次预览作为初始值。
+  local OFFSET_PREF_KEYS = {
+    topPx = "previewOffsetTopPx",
+    bottomPx = "previewOffsetBottomPx",
+    leftPx = "previewOffsetLeftPx",
+    rightPx = "previewOffsetRightPx",
+  }
+
+  local function readInitialOffsets()
+    local offsets = {}
+    for key, prefKey in pairs(OFFSET_PREF_KEYS) do
+      offsets[key] = tonumber(prefs[prefKey]) or 0
+    end
+    return offsets
+  end
+
+  local function persistOffsets(offsets)
+    for key, prefKey in pairs(OFFSET_PREF_KEYS) do
+      prefs[prefKey] = tonumber(offsets and offsets[key]) or 0
+    end
+  end
+
   local function previewDetection(detection, runtime, title)
     local preview, previewError = ProcessAgent.previewPayload(detection)
     if not preview then return { status = "error", error = previewError } end
@@ -127,6 +149,7 @@ function RecognitionWorkflow.new(dependencies)
       sourceWidth = preview.sourceWidth,
       sourceHeight = preview.sourceHeight,
       title = title,
+      initialOffsets = readInitialOffsets(),
     }, runtime)
   end
 
@@ -197,6 +220,7 @@ function RecognitionWorkflow.new(dependencies)
               markTerminal()
               selected = nil
             else
+              persistOffsets(preview.offsets)
               local aligned, alignError = ProcessAgent.alignPreviewFrames(detection, preview.frames)
               if not aligned then
                 stats.errors[#stats.errors + 1] = detection.fileName .. ": " .. tostring(alignError)
@@ -218,6 +242,7 @@ function RecognitionWorkflow.new(dependencies)
                 markTerminal()
                 selected = nil
               else
+                persistOffsets(preview.offsets)
                 sharedOffsets = {
                   topPx = preview.offsets.topPx,
                   bottomPx = preview.offsets.bottomPx,

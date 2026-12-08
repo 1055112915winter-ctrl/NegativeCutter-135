@@ -41,18 +41,34 @@ class PreviewDialogContractTests(unittest.TestCase):
         self.assertEqual(self.agent.count("f:picture"), 1)
         self.assertEqual(self.agent.count("f:edit_field"), 4)
         self.assertEqual(self.agent.count("immediate = true"), 4)
+        self.assertEqual(self.agent.count('title = "px"'), 4)
         for token in (
             'bind "previewPath"',
             'precision = 0',
-            'title = "向外增加"',
             'title = "重置"',
             'actionVerb = "确认"',
             'cancelVerb = "取消"',
             'bind "failureText"',
         ):
             self.assertIn(token, self.agent)
+        # 对话框依赖实时预览自我表达,不允许出现小字说明文案
+        for removed in (
+            'title = "向外增加"',
+            'title = "正=外扩 负=内缩"',
+            "正数向外扩张",
+            'font = "<system/small>"',
+        ):
+            self.assertNotIn(removed, self.agent)
         self.assertIn("actionBinding = {", self.agent)
         self.assertIn("enabled = { bind_to_object = props, key = \"confirmEnabled\" }", self.agent)
+
+    def test_review_reads_optional_initial_offsets(self):
+        self.assertIn("request.initialOffsets", self.agent)
+        # 校验：initialOffsets 可选，存在时必须是 table
+        self.assertIn("request.initialOffsets ~= nil and type(request.initialOffsets) ~= \"table\"", self.agent)
+        # 缺省/非法键逐键按 0 处理，且 props 初始值来自 initialOffsets 而非硬编码
+        self.assertIn('initialOffset("topPx")', self.agent)
+        self.assertNotRegex(self.agent, r"props\.topPx, props\.bottomPx, props\.leftPx, props\.rightPx = 0, 0, 0, 0\n\s*props\.previewPath")
 
     def test_dialog_never_mutates_lightroom_or_reruns_detection(self):
         for forbidden in ("applyDevelopSettings", "createVirtualCopies", "analyzeWithPython", "detectPhoto", 'text_color = "red"'):

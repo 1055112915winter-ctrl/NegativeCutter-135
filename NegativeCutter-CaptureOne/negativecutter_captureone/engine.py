@@ -46,7 +46,11 @@ def resolve_engine_command(
     """Resolve a source checkout engine or the installer-copied runtime."""
 
     if package_root is None:
-        package_root = Path(__file__).resolve().parents[1]
+        if getattr(sys, "frozen", False):
+            # Frozen bridge lives at <package>/bin/negativecutter-captureone.
+            package_root = Path(sys.executable).resolve().parents[1]
+        else:
+            package_root = Path(__file__).resolve().parents[1]
     env = os.environ if environ is None else environ
 
     requested = explicit_engine or (

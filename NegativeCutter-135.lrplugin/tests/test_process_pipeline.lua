@@ -15,14 +15,19 @@ _G.import = function(name)
   if name == "LrLogger" then
     return function() return { enable = function() end, trace = function() end, error = function() end } end
   elseif name == "LrPathUtils" then
-    return { child = function(a, b) return a .. "/" .. b end, getStandardFilePath = function() return "/tmp" end }
+    return {
+      child = function(a, b) return a .. "/" .. b end,
+      parent = function(path) return path:match("^(.*)/[^/]+$") or "." end,
+      leafName = function(path) return path:match("([^/]+)$") or path end,
+      getStandardFilePath = function() return "/tmp" end,
+    }
   elseif name == "LrFileUtils" then
     return {
       exists = function(path)
         if path and path:match("NegativeCutter/NegativeCutter$") then return true end
         local file = path and io.open(path, "rb"); if file then file:close(); return true end; return false
       end,
-      createAllDirectories = function() return true end,
+      createAllDirectories = function(path) os.execute('mkdir -p "' .. path .. '"'); return true end,
       delete = function(path) os.remove(path); return true end,
     }
   elseif name == "LrTasks" then

@@ -294,12 +294,25 @@ def main():
                     help="聚簇后包围盒达到该边长才交给 LaMa, 默认 80")
     ap.add_argument("--lama-cluster-min", type=int, default=6,
                     help="聚簇内至少多少个连通域才算密集簇, 默认 6")
+    ap.add_argument("--stripes", action="store_true",
+                        help="先走核心模块的竖条纹检测+水平插值修补(爱普生灰尘竖线), 再做尘点流程")
     ap.add_argument("--no-inpaint", action="store_true", help="只生成掩膜, 不改图")
     ap.add_argument("--preview", default=None, help="另存一张缩小后的成片预览")
     args = ap.parse_args()
 
     t_start = time.time()
     img = imread_any(args.input)
+
+    if args.stripes:
+        # 竖条纹会污染尘点检测的邻域统计, 必须先修掉; 检出/修补复用核心模块
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+        from negativecutter_core import dust as core_dust
+
+        sres = core_dust.detect_stripes(img, sensitivity=args.sensitivity)
+        if sres.bands:
+            core_dust.repair_stripes(img, sres.mask)
+        print(f"竖条纹: {len(sres.bands)} 条, {int(sres.mask.sum())} px 已修补", flush=True)
+
     bgr8, was_gray = to_bgr8(img)
     H, W = bgr8.shape[:2]
     thr = sensitivity_to_threshold(args.sensitivity)

@@ -1,6 +1,6 @@
 """Centralized QSS generator for the darkroom theme."""
 
-from filmcrop.gui.theme import (
+from shared_ui.theme import (
     PAGE_BG, CARD_BG, SURFACE_BG, PANEL_BG, CANVAS_BG,
     TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
     BRAND, BRAND_LIGHT, BRAND_DIM, ERROR, FOCUS,

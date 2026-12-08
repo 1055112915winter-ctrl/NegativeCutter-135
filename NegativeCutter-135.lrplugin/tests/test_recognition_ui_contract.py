@@ -116,6 +116,14 @@ class RecognitionUIContractTests(unittest.TestCase):
             self.assertIn("LrProgressScope", source)
             self.assertIn("progress:setCancelable(true)", source)
 
+    def test_preview_offsets_are_seeded_from_prefs_and_persisted_on_confirm(self):
+        for key in ("previewOffsetTopPx", "previewOffsetBottomPx",
+                    "previewOffsetLeftPx", "previewOffsetRightPx"):
+            self.assertIn(key, self.workflow)
+        self.assertIn("tonumber(prefs[prefKey]) or 0", self.workflow)
+        self.assertIn("initialOffsets = readInitialOffsets()", self.workflow)
+        self.assertEqual(self.workflow.count("persistOffsets(preview.offsets)"), 2)
+
     def test_menu_entries_delegate_to_one_shared_workflow(self):
         for source in (self.detect, self.batch):
             self.assertIn('dofile(LrPathUtils.child(pluginPath, "RecognitionWorkflow.lua"))', source)

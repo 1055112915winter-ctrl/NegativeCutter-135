@@ -3,7 +3,7 @@
 from PyQt6.QtCore import Qt, QRectF, QPointF
 from PyQt6.QtGui import QPainter, QPixmap, QIcon, QColor, QPen, QBrush
 
-from filmcrop.gui.theme import BRAND, BRAND_DIM, CARD_BG, TEXT_PRIMARY
+from shared_ui.theme import BRAND, BRAND_DIM, CARD_BG, TEXT_PRIMARY
 
 
 _BG = QColor(CARD_BG)

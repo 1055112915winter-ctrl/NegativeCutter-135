@@ -10,18 +10,18 @@
 
 ## 安装步骤
 
-推荐使用 Release 页面下载并公证的 **`.pkg` 安装器**。它由 `Developer ID Installer` 签名并 stapled，安装前会验证插件清单、引擎架构、最低系统版本、代码签名和实际 `--self-test`。
+若 Release 提供已公证的 **`.pkg` 安装器**，优先使用。它由 `Developer ID Installer` 签名并 stapled，安装前会验证插件清单、引擎架构、最低系统版本、代码签名和实际 `--self-test`。当前 `2.5.0` 开发预览没有 `.pkg`，只有 ad-hoc 签名、未公证的 ZIP。
 
-如果 Release 同时提供手动安装的 **release ZIP**，解压后顶层会有 **top-level `install.sh`** 和 `NegativeCutter-135.lrplugin`。ZIP 不是 stapled 安装器；脚本会在替换前执行同样的引擎自检。
+手动安装的 **release ZIP** 解压后顶层会有 **top-level `install.sh`** 和 `NegativeCutter-135.lrplugin`。ZIP 不是 stapled 安装器；脚本会在替换前执行同样的引擎自检。
 
-1. 双击匹配架构的 `.pkg`，按安装器提示完成安装；安装完成后请 **Restart Lightroom**。
-2. 若使用 ZIP，在终端进入解压后的目录并运行：
+1. 若使用 `.pkg`：双击匹配架构的安装器，按提示完成安装；完成后 **Restart Lightroom**。
+2. 若使用 ZIP：在终端进入解压后的目录并运行：
    ```bash
    ./install.sh
    ```
    安装脚本会 **validates the release and stages it before replacing the installed plugin**；若安装过程中失败，**rolls back if installation fails**，保留原有插件。自检失败时会显示架构、最低系统、动态库或签名/Gatekeeper 分类。
 
-不要用 `xattr -dr`、关闭 Gatekeeper 或授予“完全磁盘访问权限”来绕过失败。若浏览器下载的已签名产物仍被拦截，请保留原始 ZIP/PKG，并收集 `spctl`、`codesign`、`xattr` 和日志输出后提交问题。
+没有 Developer ID 签名（仅 ad-hoc 完整性签名）、未公证的 ZIP 预览会被 macOS 拦截，这是预期行为。放行步骤见包内 **`READ-ME-FIRST.txt`** 第二节：只对插件自己的 `NegativeCutter-135.lrplugin/NegativeCutter` 目录执行一次 `xattr -dr com.apple.quarantine`，然后重启 Lightroom。不要对 `~` 或 `/` 执行该命令，也不要关闭 Gatekeeper 或授予“完全磁盘访问权限”。若放行后仍失败，请保留原始 ZIP/PKG，并收集 `spctl`、`codesign`、`xattr` 和日志输出后提交问题。
 
 ### 高级选项与手动安装
 
@@ -37,7 +37,7 @@
 ### 单次检测（单张照片）
 
 1. 在**图库模块**或**修改照片模块**中，选中一张扫描好的胶片长条图
-2. 菜单：`文件 → 增效工具额外命令 → NegativeCutter → 检测胶片帧`
+2. 菜单：`文件 → 增效工具额外信息 → 检测胶片帧`
 3. 选择胶片格式；120 扫描请选择 645、6×6、6×7、6×8 或 6×9
 4. 自动检测画幅时，预期帧数默认为 0（自动）；选择具体画幅后会带出常用值：135 为 6，645 为 4，6×6 为 3，6×7 为 3，6×8 和 6×9 为 2
 5. 点击「开始检测」，自动创建虚拟副本并应用裁剪
@@ -45,7 +45,7 @@
 ### 批量处理（多张照片）
 
 1. 选中多张扫描文件
-2. 菜单：`文件 → 增效工具额外命令 → NegativeCutter → 批量处理`
+2. 菜单：`文件 → 增效工具额外信息 → 批量处理`
 3. 保持自动检测可自动判断帧数，也可手动指定整批使用的帧数
 4. 选择胶片格式（135/120 6×6 等）和胶片类型（负片/反转片/正片）
 5. 点击「开始批量处理」
@@ -64,8 +64,8 @@ Lightroom SDK 不支持插件内置快捷键，需要通过 macOS 系统设置�
 **系统设置 → 键盘 → 键盘快捷键 → App 快捷键**
 1. 点 `+`，应用程序选「Adobe Lightroom Classic」
 2. 菜单标题填完整路径：
-   - `文件->增效工具额外命令->NegativeCutter->检测胶片帧`
-   - `文件->增效工具额外命令->NegativeCutter->批量处理`
+   - `文件->增效工具额外信息->检测胶片帧`
+   - `文件->增效工具额外信息->批量处理`
 3. 按你想要的组合键（建议 `⌘M` 和 `⌘⇧M`）
 
 ## 故障排除
@@ -75,7 +75,8 @@ Lightroom SDK 不支持插件内置快捷键，需要通过 macOS 系统设置�
 | 插件管理器显示「✗ 引擎自检失败 [UNSUPPORTED_ARCHITECTURE]」 | 下载匹配当前 Mac 架构的 `arm64` 或 `x86_64` 产物 |
 | 插件管理器显示「✗ 引擎自检失败 [UNSUPPORTED_MACOS_VERSION]」 | 升级到 Release 清单要求的 macOS 版本 |
 | 插件管理器显示「✗ 引擎自检失败 [DEPENDENCY_LOAD_FAILED]」 | 重新下载匹配架构的已签名 `.pkg`；不要手动替换 `_internal` 文件 |
-| 插件管理器显示「✗ 引擎自检失败 [SIGNATURE_OR_GATEKEEPER_BLOCKED]」 | 保留原始产物并提交 `spctl`、`codesign`、`xattr` 和 Lightroom 日志；不要清除隔离属性 |
+| 插件管理器显示「✗ 引擎自检失败 [SIGNATURE_OR_GATEKEEPER_BLOCKED]」 | 按包内 `READ-ME-FIRST.txt` 第二节第 3 步，对插件目录执行一次 `xattr -dr com.apple.quarantine` 后重启 Lightroom；仍失败请提交 `spctl`、`codesign`、`xattr` 和 Lightroom 日志 |
+| 提示“NegativeCutter 已损坏”，且 `codesign` 报 `invalid resource directory` | 该分发包的引擎签名无效，重复下载同一个 ZIP 无法修复，清除隔离属性也无效；请改用重新构建的修复版或 PKG |
 | "检测引擎不存在" | 确认安装器已完成并重启 Lightroom；ZIP 安装则重新运行 Release 的 `install.sh` |
 | "导入 filmcrop 失败: No module named 'numpy'" | 说明你当前用的是 `detect_thumb.py` 而不是打包引擎。检查 `.lrplugin` 中是否存在 `NegativeCutter` 可执行文件，然后重新运行 Release 的 `install.sh` |
 | "检测失败 / 未检测到帧" | 检查当前是否在 Lightroom 中选中了图片；查看日志 `~/Library/Logs/Adobe/Lightroom/LrClassicLogs/NegativeCutter.log` |
@@ -91,6 +92,6 @@ Lightroom SDK 不支持插件内置快捷键，需要通过 macOS 系统设置�
 
 ---
 
-**版本范围**：v2.4.7（135 + 单排 120）
+**版本范围**：v2.5.0（Lightroom：135 + 单排 120；独立 APP 另支持 Instax／拍立得）
 **作者**：李冬天（小红书号：李冬天 SimplyWinter）  
 **开源协议**：GPL v3

@@ -66,14 +66,13 @@ if [ ! -x "$ENGINE_EXECUTABLE" ]; then
   echo "Build/verify the shared engine before installing this adapter." >&2
   exit 1
 fi
-if [ ! -x /usr/bin/python3 ]; then
-  echo "Developer preview requires /usr/bin/python3 for the host bridge." >&2
+if [ ! -x "$PLUGIN_ROOT/bin/negativecutter-captureone" ]; then
+  echo "Frozen Capture One bridge not found at: $PLUGIN_ROOT/bin/negativecutter-captureone" >&2
   exit 1
 fi
 
-mkdir -p "$STAGED_ROOT/bin" "$STAGED_ROOT/negativecutter_captureone"
+mkdir -p "$STAGED_ROOT/bin"
 cp "$PLUGIN_ROOT/bin/negativecutter-captureone" "$STAGED_ROOT/bin/negativecutter-captureone"
-cp "$PLUGIN_ROOT/negativecutter_captureone/"*.py "$STAGED_ROOT/negativecutter_captureone/"
 /usr/bin/ditto "$ENGINE_SOURCE" "$STAGED_ROOT/engine"
 chmod 755 "$STAGED_ROOT/bin/negativecutter-captureone" "$STAGED_ROOT/engine/NegativeCutter"
 

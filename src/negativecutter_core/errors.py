@@ -62,13 +62,13 @@ _REGISTRY = {
         "software", "检测引擎返回了无法解析的结果，请生成反馈包联系作者。",
     ),
     "SIGNATURE_OR_GATEKEEPER_BLOCKED": (
-        "security", "macOS 安全策略阻止了引擎启动，请在 系统设置 > 隐私与安全性 中允许，或重新安装已签名的插件包。",
+        "security", "macOS 安全策略阻止了引擎启动。请按包内 READ-ME-FIRST.txt 解除引擎的隔离属性后重启宿主应用；仍失败请重新安装。",
     ),
     "EXECUTION_PERMISSION_DENIED": (
         "security", "检测引擎没有执行权限，请重新安装插件。",
     ),
     "QUARANTINE_BLOCKED": (
-        "security", "文件带有隔离属性被系统拦截，请重新下载安装，或移除隔离属性（xattr -dr com.apple.quarantine）。",
+        "security", "文件带有隔离属性被系统拦截。请按包内 READ-ME-FIRST.txt 对插件目录执行一次 xattr -dr com.apple.quarantine，然后重启宿主应用；不要对整台 Mac 执行。",
     ),
     "IMAGE_DECODE_FAILED": (
         "file", "照片文件无法解码，请确认文件未损坏且为受支持的格式（DNG / TIFF / JPEG）。",
@@ -90,6 +90,9 @@ _REGISTRY = {
     ),
     "NO_FRAMES_DETECTED": (
         "detection", "未检测到帧：请确认扫描件包含完整胶片条带，或调整预期帧数 / 胶片格式后重试。",
+    ),
+    "DETECTION_FAILED": (
+        "detection", "检测未能给出安全的分帧结果。请确认扫描件包含完整胶片条带，或手动指定胶片格式和帧数后重试。",
     ),
     "LOW_CONFIDENCE": (
         "detection", "检测结果置信度低，请逐张预览确认后再应用裁剪。",

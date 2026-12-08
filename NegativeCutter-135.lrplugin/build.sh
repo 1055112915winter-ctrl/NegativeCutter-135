@@ -174,11 +174,11 @@ self_test() {
   output="$("$plugin/NegativeCutter/NegativeCutter" --self-test)" || {
     echo "ERROR: engine self-test failed: $output" >&2; exit 1;
   }
-  python3 - "$output" <<'PY'
+  python3 - "$output" "$VERSION" <<'PY'
 import json, sys
 payload = json.loads(sys.argv[1])
-if payload.get("ok") is not True or payload.get("errorCode") != "OK":
-    raise SystemExit("ERROR: engine self-test contract failed: " + str(payload))
+if payload.get("ok") is not True or payload.get("errorCode") != "OK" or payload.get("version") != sys.argv[2]:
+    raise SystemExit("ERROR: engine self-test/version contract failed: " + str(payload))
 PY
 }
 
@@ -238,19 +238,48 @@ img = Image.new("RGB", (400, 300), (120, 110, 130))
 draw = ImageDraw.Draw(img)
 draw.ellipse((197, 147, 203, 153), fill=(255, 255, 255))
 draw.ellipse((297, 197, 305, 205), fill=(0, 0, 0))
+draw.rectangle((99, 0, 100, 299), fill=(165, 155, 175))
 img.save(sys.argv[1])
 PY
-  payload="$("$plugin/NegativeCutter/NegativeCutter" --dust-remove --input "$input" --output "$output")"
+  payload="$("$plugin/NegativeCutter/NegativeCutter" --dust-remove --input "$input" --output "$output" --stripes)"
   python3 - "$payload" "$output" <<'PY'
 import json, sys
 from pathlib import Path
 from PIL import Image
 payload = json.loads(sys.argv[1]); output = Path(sys.argv[2])
-if payload.get("ok") is not True or payload.get("outputPath") != str(output) or payload.get("spotCount", 0) < 2 or not output.is_file():
-    raise SystemExit("ERROR: packaged dust smoke output contract failed: " + str(payload))
+if payload.get("ok") is not True or payload.get("outputPath") != str(output) or payload.get("spotCount", 0) < 2 or payload.get("stripeBands", 0) < 1 or not output.is_file():
+    raise SystemExit("ERROR: packaged dust/stripe smoke output contract failed: " + str(payload))
 pixels = Image.open(output).convert("RGB")
 if max(pixels.getpixel((200, 150))) > 200 or min(pixels.getpixel((300, 200))) < 40:
     raise SystemExit("ERROR: packaged dust smoke left dust pixels unrepaired")
+if max(abs(a - b) for a, b in zip(pixels.getpixel((100, 120)), pixels.getpixel((90, 120)))) > 10:
+    raise SystemExit("ERROR: packaged stripe smoke left a vertical stripe unrepaired")
+PY
+  rm -rf "$work"
+}
+polaroid_smoke() {
+  local plugin="$1" work input payload
+  work="$(mktemp -d "$STAGE/polaroid-smoke.XXXXXX")"
+  input="$work/polaroid.png"
+  python3 - "$input" <<'PY'
+import sys
+from PIL import Image, ImageDraw
+img = Image.new("L", (900, 700), 25)
+draw = ImageDraw.Draw(img)
+draw.rectangle((315, 135, 584, 564), fill=240)
+draw.rectangle((337, 157, 562, 502), fill=70)
+img.save(sys.argv[1])
+PY
+  payload="$("$plugin/NegativeCutter/NegativeCutter" "$input" --frames 0 --format instax --original "$input")"
+  python3 - "$payload" <<'PY'
+import json, sys
+payload = json.loads(sys.argv[1])
+frames = payload.get("frames")
+if payload.get("error") or payload.get("needsReview") is not False or payload.get("frameCount") != 1 or not isinstance(frames, list) or len(frames) != 1:
+    raise SystemExit("ERROR: packaged polaroid smoke output contract failed: " + str(payload))
+frame = frames[0]
+if len(frame.get("corners", [])) != 4 or len(frame.get("photoBox", [])) != 4:
+    raise SystemExit("ERROR: packaged polaroid smoke lost perspective metadata: " + str(payload))
 PY
   rm -rf "$work"
 }
@@ -262,6 +291,7 @@ smoke "$STAGE/$PLUGIN_DIR" "$FIXTURE_120" 4 645
 self_test "$STAGE/$PLUGIN_DIR"
 render_smoke "$STAGE/$PLUGIN_DIR" "$FIXTURE_135"
 dust_smoke "$STAGE/$PLUGIN_DIR"
+polaroid_smoke "$STAGE/$PLUGIN_DIR"
 ARCHIVE_ROOT="$STAGE/archive-root"
 mkdir "$ARCHIVE_ROOT"
 ditto "$STAGE/install.sh" "$ARCHIVE_ROOT/install.sh"
@@ -298,4 +328,5 @@ smoke "$EXTRACTED/$PLUGIN_DIR" "$FIXTURE_120" 4 645
 self_test "$EXTRACTED/$PLUGIN_DIR"
 render_smoke "$EXTRACTED/$PLUGIN_DIR" "$FIXTURE_135"
 dust_smoke "$EXTRACTED/$PLUGIN_DIR"
+polaroid_smoke "$EXTRACTED/$PLUGIN_DIR"
 echo "Built $OUTPUT_ZIP"

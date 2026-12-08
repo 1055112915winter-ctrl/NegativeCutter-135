@@ -120,10 +120,12 @@ silently turn a compile failure into a passing host gate.
 
 ## Explicit developer previews
 
-`.venv/bin/python3 scripts/build_developer_previews.py` builds isolated arm64
-LR/APP/C1 previews in `release/v2.4.8-developer-preview/`. It preserves installed
-bundles and uses the existing Lightroom payload allowlist, fresh shared engine,
-exact manifests, extracted-package checks and a temporary installer target.
-The archive names retain `UNNOTARIZED-DEVELOPER-PREVIEW`. This command does not
-relax the formal build scripts or claim Developer ID/notarization/target-Mac
-acceptance. Capture One compilation needs access to the host dictionary.
+`.venv-build312/bin/python scripts/build_developer_previews.py` builds the five
+isolated arm64 previews (crop Lightroom/standalone, dust Lightroom/standalone,
+Capture One) in `release/v2.5.0-developer-preview/`. It preserves installed
+bundles and uses the existing Lightroom payload allowlists, a fresh shared
+engine, exact manifests, extracted-package checks and temporary installer
+targets. The archives are ad-hoc signed and retain
+`UNNOTARIZED-DEVELOPER-PREVIEW` in their names; this command does not relax the
+formal build scripts or claim Developer ID/notarization/target-Mac acceptance.
+Capture One compilation needs access to the host dictionary.

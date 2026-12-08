@@ -14,6 +14,7 @@ __pycache__/
 *.pyo
 .mypy_cache/
 .venv/
+.venv-*/
 
 # FilmCrop runtime artifacts
 *.log
@@ -90,6 +91,9 @@ release/
 
 # Marketing content
 marketing/
+
+# Local acceptance artifacts
+output/
 
 # Local investigation workspace
 test_files/

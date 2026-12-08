@@ -244,6 +244,38 @@ class PluginHardeningTests(unittest.TestCase):
         self.assertIn("trap 'exit 1' INT TERM", source)
         self.assertLess(source.index("committed=1"), source.index("trap - EXIT INT TERM"))
 
+    def test_pkg_never_signs_pyinstaller_onedir_as_an_app_bundle(self):
+        source = (PLUGIN.parent / "packaging" / "build_macos_pkg.sh").read_text(
+            encoding="utf-8"
+        )
+        sign_tree = '"$ROOT/scripts/sign_macos_tree.sh" --root "$ENGINE_ROOT"'
+        verify = '"$ROOT/scripts/verify_macos_artifact.sh" --root "$ENGINE_ROOT"'
+        self.assertIn(sign_tree, source)
+        self.assertIn(verify, source)
+        self.assertLess(source.index(sign_tree), source.index(verify))
+        directory_signatures = [
+            line for line in source.splitlines()
+            if "codesign" in line and "--sign" in line and '"$ENGINE_ROOT"' in line
+        ]
+        self.assertEqual(directory_signatures, [])
+
+    def test_pkg_postinstall_rejects_invalid_payload_and_staged_signatures(self):
+        source = (PLUGIN.parent / "packaging" / "pkg-scripts" / "postinstall").read_text(
+            encoding="utf-8"
+        )
+        payload_verify = 'codesign --verify --deep --strict "$ENGINE"'
+        staged_verify = (
+            'codesign --verify --deep --strict '
+            '"$STAGED/NegativeCutter/NegativeCutter"'
+        )
+        self.assertIn(payload_verify, source)
+        self.assertIn(staged_verify, source)
+        self.assertLess(source.index(payload_verify), source.index("--self-test"))
+        self.assertLess(source.index('ditto "$PAYLOAD" "$STAGED"'), source.index(staged_verify))
+        self.assertLess(source.index(staged_verify), source.index('mv "$STAGED" "$TARGET"'))
+        self.assertIn("package engine signature is invalid", source)
+        self.assertIn("staged engine signature is invalid", source)
+
     def test_build_signal_trap_cleans_up_and_fails(self):
         source = (PLUGIN / "build.sh").read_text(encoding="utf-8")
         self.assertIn("trap 'cleanup_failure; exit 1' INT TERM", source)
@@ -350,14 +382,18 @@ print(module.has_api())
         self.assertIn("commandFor(runtimeExePath)", source)
         self.assertNotIn("local retryCmd = cmd ..", source)
 
-    def test_plugin_manager_runs_structured_engine_self_test(self):
-        # 自检执行与错因判定已迁移到 ErrorCenter.lua；插件管理器页负责调用与展示。
+    def test_plugin_manager_does_not_run_blocking_engine_self_test(self):
+        # LrTasks.execute 会等待任务；插件管理器的信息回调不在任务上下文中。
         center = (PLUGIN / "ErrorCenter.lua").read_text(encoding="utf-8")
         for required in ("--self-test", "errorCode", "ENGINE_NOT_STARTABLE"):
             self.assertIn(required, center)
+        init = (PLUGIN / "Init.lua").read_text(encoding="utf-8")
+        self.assertIn("LrTasks.startAsyncTask", init)
+        self.assertIn("ErrorCenter.runEngineSelfTest", init)
         provider = (PLUGIN / "PluginInfoProvider.lua").read_text(encoding="utf-8")
-        for required in ("ErrorCenter.runEngineSelfTest", "引擎自检通过"):
-            self.assertIn(required, provider)
+        self.assertNotIn("runEngineSelfTest", provider)
+        self.assertNotIn("LrTasks.execute", provider)
+        self.assertIn("已找到打包引擎", provider)
 
     def test_distribution_workflows_fail_closed_and_use_independent_gates(self):
         root = PLUGIN.parent

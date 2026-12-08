@@ -162,6 +162,10 @@ local function validateRequest(request)
     return "positive preview source dimensions are required"
   end
   if type(request.title) ~= "string" or request.title == "" then return "preview title is required" end
+  -- initialOffsets 可选；存在时必须是 table，逐键缺省/非法按 0 处理
+  if request.initialOffsets ~= nil and type(request.initialOffsets) ~= "table" then
+    return "preview initialOffsets must be a table"
+  end
 end
 
 local function errorResult(message) return { status = "error", error = tostring(message) } end
@@ -173,7 +177,15 @@ local function reviewWithContext(functionContext, request, runtime)
   end
   local props = runtime:makePropertyTable(functionContext)
   local suspended = false
-  props.topPx, props.bottomPx, props.leftPx, props.rightPx = 0, 0, 0, 0
+  -- 初始微调值来自 request.initialOffsets；非有限数一律按 0 处理
+  local initial = type(request.initialOffsets) == "table" and request.initialOffsets or {}
+  local function initialOffset(key)
+    local value = tonumber(initial[key])
+    if value == nil or value ~= value or value == math.huge or value == -math.huge then return 0 end
+    return value
+  end
+  props.topPx, props.bottomPx, props.leftPx, props.rightPx =
+    initialOffset("topPx"), initialOffset("bottomPx"), initialOffset("leftPx"), initialOffset("rightPx")
   props.previewPath, props.failureText, props.confirmEnabled = request.thumbnailPath, "", false
 
   local session
@@ -220,19 +232,18 @@ local function reviewWithContext(functionContext, request, runtime)
     bind_to_object = props,
     spacing = f:control_spacing(),
     f:picture { value = bind "previewPath", width = 720, height = 480 },
-    f:static_text { title = "正数会把对应边界向胶片画面外扩展（像素）", font = "<system/small>" },
     f:row { spacing = f:label_spacing(), f:static_text { title = "上边界", width = 90 },
       f:edit_field { value = bind "topPx", width_in_chars = 7, precision = 0, immediate = true },
-      f:static_text { title = "向外增加", font = "<system/small>" } },
+      f:static_text { title = "px" } },
     f:row { spacing = f:label_spacing(), f:static_text { title = "下边界", width = 90 },
       f:edit_field { value = bind "bottomPx", width_in_chars = 7, precision = 0, immediate = true },
-      f:static_text { title = "向外增加", font = "<system/small>" } },
+      f:static_text { title = "px" } },
     f:row { spacing = f:label_spacing(), f:static_text { title = "左边界", width = 90 },
       f:edit_field { value = bind "leftPx", width_in_chars = 7, precision = 0, immediate = true },
-      f:static_text { title = "向外增加", font = "<system/small>" } },
+      f:static_text { title = "px" } },
     f:row { spacing = f:label_spacing(), f:static_text { title = "右边界", width = 90 },
       f:edit_field { value = bind "rightPx", width_in_chars = 7, precision = 0, immediate = true },
-      f:static_text { title = "向外增加", font = "<system/small>" } },
+      f:static_text { title = "px" } },
     f:row {
       f:push_button { title = "重置", action = function() session:Reset() end },
       f:static_text { title = bind "failureText", fill_horizontal = 1 },

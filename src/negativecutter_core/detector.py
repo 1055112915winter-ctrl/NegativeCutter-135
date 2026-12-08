@@ -23,6 +23,7 @@ from .formats import (
     KNOWN_ASPECT_RATIOS,
     MEDIUM_FORMAT_ASPECT_RATIOS,
     MEDIUM_FORMAT_CODES,
+    format_family,
     format_spec,
     normalize_format_code,
 )
@@ -3026,6 +3027,130 @@ def analyze_image_120(
     }
 
 
+def _instant_frames_from_cards(cards, width, height, scale_x=1.0, scale_y=1.0):
+    """Convert PolaroidCard detections to the standard frames JSON shape.
+
+    Each frame keeps the axis-aligned bounding box used by every other
+    consumer, plus ``corners`` (card quad, TL/TR/BR/BL) and ``photoBox``
+    (photo area inside the white border, or None) so an interactive client
+    can offer borderless crops via perspective rectification.
+    """
+    frames = []
+    for i, card in enumerate(cards):
+        quad = np.asarray(card.corners, dtype=np.float64) * [scale_x, scale_y]
+        photo = (
+            np.asarray(card.photo_corners, dtype=np.float64) * [scale_x, scale_y]
+            if card.photo_corners is not None
+            else None
+        )
+        xs, ys = quad[:, 0], quad[:, 1]
+        left = max(0, min(int(math.floor(xs.min())), width - 1))
+        right = max(left + 1, min(int(math.ceil(xs.max())), width))
+        top = max(0, min(int(math.floor(ys.min())), height - 1))
+        bottom = max(top + 1, min(int(math.ceil(ys.max())), height))
+        frames.append(
+            {
+                "index": i + 1,
+                "top": top,
+                "bottom": bottom,
+                "left": left,
+                "right": right,
+                "relativeTop": round(top / height, 6) if height > 0 else 0.0,
+                "relativeBottom": round(bottom / height, 6) if height > 0 else 1.0,
+                "relativeLeft": round(left / width, 6) if width > 0 else 0.0,
+                "relativeRight": round(right / width, 6) if width > 0 else 1.0,
+                "frameWidth": right - left,
+                "corners": [[round(float(x), 2), round(float(y), 2)] for x, y in quad],
+                "photoBox": (
+                    [[round(float(x), 2), round(float(y), 2)] for x, y in photo]
+                    if photo is not None
+                    else None
+                ),
+                "cropAngle": round(float(card.angle_deg), 2),
+                "confidence": round(float(card.confidence), 3),
+            }
+        )
+    return frames
+
+
+def _analyze_image_instant(
+    arr,
+    original_path,
+    thumb_w,
+    thumb_h,
+    film_format,
+    include_review_frames,
+    t0,
+):
+    """Detect Instax/polaroid cards and build the standard analyze result."""
+    from .polaroid import detect_polaroid_cards
+
+    det_arr = arr
+    det_h, det_w = arr.shape[:2]
+    used_original = False
+    if original_path:
+        try:
+            orig_arr = _load_image_array(original_path)
+            det_arr = orig_arr
+            det_h, det_w = orig_arr.shape[:2]
+            used_original = (det_w, det_h) != (thumb_w, thumb_h)
+        except Exception:
+            det_arr = arr
+            det_h, det_w = arr.shape[:2]
+
+    cards = detect_polaroid_cards(det_arr)
+    scale_x = thumb_w / det_w
+    scale_y = thumb_h / det_h
+    frames = _instant_frames_from_cards(cards, thumb_w, thumb_h, scale_x, scale_y)
+
+    crop_angle = (
+        round(float(np.median([c.angle_deg for c in cards])), 2) if cards else 0.0
+    )
+    needs_review = not cards or any(
+        fr["confidence"] < _FRAME_CONFIDENCE_REVIEW_THRESHOLD for fr in frames
+    )
+    elapsed = time.time() - t0
+
+    debug_info = {
+        "imageHeight": thumb_h,
+        "imageWidth": thumb_w,
+        "detector": "instant",
+        "filmFormat": film_format,
+        "usedOriginal": used_original,
+        "detectedWidth": det_w,
+        "detectedHeight": det_h,
+        "cardCount": len(cards),
+        "elapsedSeconds": round(elapsed, 3),
+    }
+
+    # ---- needsReview fuse: never return suspicious coordinates to Lightroom ----
+    if needs_review:
+        result = {
+            "error": "检测结果可疑：拍立得卡片置信度过低或未检测到卡片。可能原因：底板与卡片对比度不足、扫描分辨率过低、胶片格式选择错误。建议导出为 TIFF/JPEG 后重试，或手动指定胶片格式。",
+            "needsReview": True,
+            "debug": debug_info,
+        }
+        if include_review_frames and frames:
+            result.update({
+                "frameCount": len(frames),
+                "sourceWidth": thumb_w,
+                "sourceHeight": thumb_h,
+                "frames": frames,
+                "cropAngle": crop_angle,
+            })
+        return result
+
+    return {
+        "frameCount": len(frames),
+        "sourceWidth": thumb_w,
+        "sourceHeight": thumb_h,
+        "frames": frames,
+        "cropAngle": crop_angle,
+        "needsReview": needs_review,
+        "debug": debug_info,
+    }
+
+
 def analyze_image(
     image_path: str,
     expected_frames: int = 6,
@@ -3071,6 +3196,22 @@ def analyze_image(
     arr, input_loader = _load_image_array(image_path, return_loader=True, suppress_bright_bands=True)
     thumb_h, thumb_w = arr.shape
     is_horizontal = thumb_w >= thumb_h
+
+    # ------------------------------------------------------------------
+    # Instant film (Instax / polaroid cards on a scanner bed) branch:
+    # the strip model does not apply — cards are bright quads detected
+    # by negativecutter_core.polaroid.
+    # ------------------------------------------------------------------
+    if format_family(film_format) == "instant":
+        return _analyze_image_instant(
+            arr,
+            original_path,
+            thumb_w,
+            thumb_h,
+            film_format,
+            include_review_frames,
+            t0,
+        )
 
     # ------------------------------------------------------------------
     # 120 medium-format branch (whole-roll scans, no sprocket holes)

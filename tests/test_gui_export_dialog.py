@@ -60,26 +60,35 @@ class ExportDialogTest(unittest.TestCase):
         settings.setValue.assert_any_call(ExportDialog._QUALITY_KEY, 76)
         settings.sync.assert_called_once_with()
 
-    def test_dust_checkbox_disabled_without_preview(self):
-        dialog = ExportDialog(image_path="/tmp/scan.tif", dust_count=0)
+    def test_instant_export_offers_card_and_photo_targets(self):
+        dialog = ExportDialog(
+            image_path="/tmp/scan.tif", instant_count=2,
+            instant_photo_available=True,
+        )
         self.addCleanup(dialog.close)
 
-        self.assertFalse(dialog._dust_check.isEnabled())
-        self.assertFalse(dialog._dust_check.isChecked())
-        self.assertIn("0", dialog._dust_check.text())
-        self.assertFalse(dialog.options()["dust_remove"])
+        self.assertEqual(dialog.options()["crop_target"], "card")
+        self.assertEqual(dialog._instant_target_combo.count(), 2)
+        dialog._instant_target_combo.setCurrentIndex(1)
+        self.assertEqual(dialog.options()["crop_target"], "photo")
 
-    def test_dust_checkbox_defaults_on_and_maps_to_options(self):
-        dialog = ExportDialog(image_path="/tmp/scan.tif", dust_count=631)
+    def test_instant_photo_target_requires_detected_photo_regions(self):
+        dialog = ExportDialog(
+            image_path="/tmp/scan.tif", instant_count=1,
+            instant_photo_available=False,
+        )
         self.addCleanup(dialog.close)
 
-        self.assertTrue(dialog._dust_check.isEnabled())
-        self.assertTrue(dialog._dust_check.isChecked())
-        self.assertIn("631", dialog._dust_check.text())
-        self.assertTrue(dialog.options()["dust_remove"])
+        self.assertEqual(dialog._instant_target_combo.count(), 1)
+        self.assertEqual(dialog._instant_target_combo.findData("photo"), -1)
+        self.assertEqual(dialog.options()["crop_target"], "card")
 
-        dialog._dust_check.setChecked(False)
-        self.assertFalse(dialog.options()["dust_remove"])
+    def test_regular_export_does_not_show_instant_target(self):
+        dialog = ExportDialog(image_path="/tmp/scan.tif")
+        self.addCleanup(dialog.close)
+
+        self.assertIsNone(dialog._instant_target_combo)
+        self.assertEqual(dialog.options()["crop_target"], "card")
 
 
 if __name__ == "__main__":

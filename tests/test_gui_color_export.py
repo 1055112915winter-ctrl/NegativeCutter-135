@@ -2,6 +2,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -83,6 +84,22 @@ class GuiColorExportTest(unittest.TestCase):
 
         self.assertEqual(actual, expected)
 
+    def test_polaroid_photo_export_rectifies_instead_of_using_bounding_box(self):
+        pixels = np.full((20, 24, 3), 20, dtype=np.uint8)
+        pixels[2:18, 3:21] = 240
+        pixels[4:15, 6:18] = 70
+        frame = {
+            "index": 1, "left": 3, "top": 2, "right": 21, "bottom": 18,
+            "corners": [[3, 2], [20, 2], [20, 17], [3, 17]],
+            "photoBox": [[6, 4], [17, 4], [17, 14], [6, 14]],
+        }
 
-if __name__ == "__main__":
-    unittest.main()
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "instant.png"
+            Image.fromarray(pixels).save(source)
+            [written] = crop_and_save(
+                str(source), [frame], tmp, fmt="png", crop_target="photo",
+            )
+            with Image.open(written) as exported:
+                self.assertEqual(exported.size, (11, 10))
+                self.assertEqual(exported.convert("RGB").getpixel((5, 5)), (70, 70, 70))

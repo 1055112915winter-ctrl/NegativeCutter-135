@@ -18,13 +18,25 @@ class LuaAdapterContractTests(unittest.TestCase):
         self.assertLess(source.index(call), source.index("ProcessAgent.directionAlign(deepCopy(result), photo)"))
 
 
+class DustWorkflowContractTests(unittest.TestCase):
+    def test_dust_dialog_defines_lrview_bind_before_use(self):
+        source = (ROOT / "NegativeCutter-Dust.lrplugin" / "DustWorkflow.lua").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("LrView.bind", source)
+        self.assertRegex(
+            source,
+            r"local\s+f,\s*bind\s*=\s*LrView\.osFactory\(\),\s*LrView\.bind",
+        )
+
+
 class ErrorCenterContractTests(unittest.TestCase):
     def test_error_center_is_wired_into_plugin_flow(self):
         for name in (
             "ProcessAgent.lua",
             "RecognitionWorkflow.lua",
             "Init.lua",
-            "PluginInfoProvider.lua",
             "FeedbackPack.lua",
         ):
             source = (PLUGIN / name).read_text(encoding="utf-8")

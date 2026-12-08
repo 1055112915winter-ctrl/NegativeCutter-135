@@ -37,8 +37,9 @@ Capture One 23 AppleScript
 - 尚未提供 Lightroom 式实时裁切预览和四边拖动 UI；
 - Capture One 16.1 的 variant `name` 是只读，当前不自动命名帧 variant；
 - 当前是官方 Scripts 菜单集成，不是需要 Capture One 原生 SDK 的 `.coplugin`；
-- 当前安装器是开发预览，bridge 依赖本机 `/usr/bin/python3`；发布候选仅为
-  ad-hoc 签名，公开分发前仍需 Developer ID 签名、公证和独立目标机验证。
+- 当前安装器是开发预览；bridge 已打包为独立可执行文件，不再依赖本机
+  `/usr/bin/python3` 或 Command Line Tools。发布候选没有 Developer ID 签名，
+  只有 ad-hoc 完整性签名；公开分发前仍需 Developer ID 签名、公证和独立目标机验证。
 
 ## 开发验证
 
@@ -49,7 +50,7 @@ NegativeCutter-CaptureOne/run_tests.sh
 该命令运行纯 Python 坐标/协议/引擎测试，并使用本机 Capture One 23
 字典编译 AppleScript。它不会打开 Capture One、导入图像或修改 catalog。
 
-也可直接检查一张已在 Capture One 中显示为 `WIDTH × HEIGHT` 的扫描图：
+也可直接检查一张已在 Capture One 中显示为 `WIDTH × HEIGHT` 的扫描图（仅开发环境使用源码；安装后的包已自带 bridge，不需要本机 Python）：
 
 ```bash
 PYTHONPATH=NegativeCutter-CaptureOne \

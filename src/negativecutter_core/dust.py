@@ -11,6 +11,15 @@ spots brighter or darker than their neighborhood; connected components are
 filtered by area and bounding box so noise and real content are rejected;
 remaining pixels are repaired with cv2.inpaint(TELEA). 8-bit and 16-bit,
 gray, BGR and BGRA inputs keep their depth and alpha through repair.
+
+A second, opt-in channel detects vertical scanner stripes (Epson-style dust
+lines): per-segment column means are compared against flank-column baselines
+channel by channel, so faint and single-channel colored lines stand out
+after row averaging, while step edges and photo borders are rejected by a
+left-right baseline gate. Detected stripes are repaired by interpolating
+between the columns flanking each band, not TELEA. The spot channel
+deliberately rejects these long stripes (max_bbox), so the two channels
+never fight over the same pixels.
 """
 
 import os
@@ -53,6 +62,26 @@ class DustResult:
         mask = self.mask.copy()
         exclude_spots(mask, self.spots, excluded)
         return mask
+
+
+@dataclass
+class StripeBand:
+    """One vertical scanner stripe in full-image pixel coordinates."""
+
+    x: int  # centroid
+    y: int
+    width: int  # bounding box
+    height: int
+    area: int
+
+
+@dataclass
+class StripeResult:
+    image_width: int
+    image_height: int
+    sensitivity: int
+    mask: np.ndarray  # full-image 0/1 uint8, includes dilation
+    bands: list = field(default_factory=list)
 
 
 # --------------------------------------------------------------------- io
@@ -278,3 +307,366 @@ def repair_image(img, mask, radius=3, tile=TILE_SIZE,
             if on_progress is not None:
                 on_progress(done / total)
     return out
+
+
+# ------------------------------------------------------------ stripe channel
+STRIPE_TILE_WIDTH = 1024
+STRIPE_TILE_MARGIN = 96
+
+
+def _column_deviation(cm, w1, w2):
+    """Per-segment column deviation from the two-sided flank baseline.
+
+    cm: (S, Wt) column means of one channel. Returns (dev, step), each
+    (S, Wt): dev is cm minus the median of the flank columns on both sides;
+    step is |left flank median - right flank median|. Averaging hundreds of
+    rows crushes grain by sqrt(N), so a stripe only ~1 gray level strong
+    still stands out, while step is large at real edges (photo borders,
+    soft ramps) and ~0 around a true stripe.
+    """
+    S, Wt = cm.shape
+    dev = np.zeros_like(cm)
+    step = np.zeros_like(cm)
+    elig = np.zeros(Wt, bool)  # both flanks exist (not at tile/image edge)
+    for x in range(Wt):
+        l0, l1 = max(0, x - w2), max(0, x - w1)
+        r0, r1 = min(Wt, x + 1 + w1), min(Wt, x + 1 + w2)
+        parts = [cm[:, a:b] for a, b in ((l0, l1), (r0, r1)) if b > a]
+        if len(parts) < 2:
+            continue  # one-sided baseline: the step gate cannot work, skip
+        base = np.median(np.concatenate(parts, axis=1), axis=1)
+        dev[:, x] = cm[:, x] - base
+        lb = np.median(cm[:, l0:l1], axis=1)
+        rb = np.median(cm[:, r0:r1], axis=1)
+        step[:, x] = np.abs(lb - rb)
+        elig[x] = True
+    return dev, step, elig
+
+
+def detect_stripes(img, sensitivity=30, min_len=250, max_width=8,
+                   seg_rows=512, on_progress=None, is_cancelled=None):
+    """Detect vertical scanner stripes; return a StripeResult.
+
+    Column statistics, not pixel thresholds: within full-height column
+    strips, each column's mean is compared against the median of its flank
+    columns per ``seg_rows`` segment and per channel. Averaging hundreds of
+    rows exposes faint (sub-gray-level) and single-channel colored lines
+    that morphology thresholds miss. Gates: the deviation must beat a
+    robust noise floor (max of the sensitivity-derived threshold and
+    6*MAD), dominate the left-right baseline difference (rejects step
+    edges and soft ramps such as photo borders), and survive a wide-flank
+    recheck that condemns columns sitting on a real edge transition
+    (edge shadows: the baseline step jumps at the wider scale), while a
+    line on a mere brightness gradient passes. A column must keep one dev
+    sign and qualify in several segments. Mask rows are refined per pixel
+    against the same-sign
+    row flank baseline, so only rows where the line is actually visible
+    are repaired. Full-height vertical scratches match this signature too;
+    the channel is opt-in so callers decide whether such content may be
+    repaired.
+    """
+    if img.dtype in (np.uint8, np.uint16):
+        src = img  # to_bgr8 is exact per strip for these depths
+    else:
+        src, _ = to_bgr8(img)
+    H, W = src.shape[:2]
+    sh = max(64, int(seg_rows))
+    thr = float(np.clip(sensitivity_to_threshold(sensitivity) * 0.045, 0.4, 3.0))
+    w1 = max_width + 2
+    w2 = w1 + 3 * max_width
+    w1b = 3 * max_width + 2   # wide-flank scale: shadows grow, lines do not
+    w2b = w1b + 3 * max_width
+    min_run = max(min_len, min(H // 3, 2000))
+    full = np.zeros((H, W), np.uint8)
+    seg_edges = [(s0, min(H, s0 + sh)) for s0 in range(0, H, sh)]
+    seg_w = np.array([s1 - s0 for s0, s1 in seg_edges], np.float32)
+
+    xs = list(range(0, W, STRIPE_TILE_WIDTH))
+    for done, x0 in enumerate(xs, start=1):
+        _check_cancel(is_cancelled)
+        x1 = min(W, x0 + STRIPE_TILE_WIDTH)
+        px0, px1 = max(0, x0 - STRIPE_TILE_MARGIN), min(W, x1 + STRIPE_TILE_MARGIN)
+        inner_off = x0 - px0
+        tile8, _ = to_bgr8(src[:, px0:px1])
+        Wt = tile8.shape[1]
+        S = len(seg_edges)
+
+        cm = np.empty((S, Wt, 3), np.float32)
+        for si, (s0, s1) in enumerate(seg_edges):
+            cm[si] = tile8[s0:s1].astype(np.float32).mean(axis=0)
+
+        devs, steps, devs_w, steps_w = [], [], [], []
+        elig = np.zeros(Wt, bool)
+        for c in range(3):
+            dev, step, elig_c = _column_deviation(cm[:, :, c], w1, w2)
+            dev_w, step_w, _ = _column_deviation(cm[:, :, c], w1b, w2b)
+            devs.append(dev)
+            steps.append(step)
+            devs_w.append(dev_w)
+            steps_w.append(step_w)
+            elig |= elig_c
+        devs = np.stack(devs)    # (3, S, Wt)
+        steps = np.stack(steps)
+        devs_w = np.stack(devs_w)
+        steps_w = np.stack(steps_w)
+
+        # Robust per-strip noise floor: real stripes beat max(thr, 6*MAD).
+        flat = np.abs(devs).ravel()
+        mad = 1.4826 * np.median(np.abs(flat - np.median(flat)))
+        thr_eff = max(thr, 6.0 * mad)
+
+        # Column signature: the channel with the strongest overall deviation.
+        devfull = (devs * seg_w[None, :, None]).sum(axis=1) / seg_w.sum()
+        ch_x = np.argmax(np.abs(devfull), axis=0)  # (Wt,)
+        sig_full = devfull[ch_x, np.arange(Wt)]
+        dsign = np.where(sig_full >= 0, 1.0, -1.0)
+        ch2d = np.broadcast_to(ch_x, (S, Wt))
+        s2d = np.arange(S)[:, None]
+        x2d = np.arange(Wt)[None, :]
+        devsig = devs[ch2d, s2d, x2d]    # (S, Wt) signed-channel deviation
+        stepsig = steps[ch2d, s2d, x2d]
+        devsig_w = devs_w[ch2d, s2d, x2d]
+        stepsig_w = steps_w[ch2d, s2d, x2d]
+
+        signed = devsig * dsign[None, :]
+        # Wide-baseline edge check: condemn only when widening the flank
+        # window reveals a real edge (step jumps well past gradient growth)
+        # and the deviation there is step-dominated. A true line keeps a
+        # near-zero step at both scales; a slow global gradient grows the
+        # step only linearly, below the jump factor.
+        wide_edge = (stepsig_w > np.maximum(2.5 * stepsig + 1.0, 6.0)) \
+            & (np.abs(devsig_w) <= 1.5 * stepsig_w)
+        qual = (signed >= thr_eff) \
+            & (signed > 1.5 * stepsig + 0.3) \
+            & (np.abs(sig_full)[None, :] >= 0.25 * thr_eff) \
+            & ~wide_edge \
+            & elig[None, :]
+
+        # Candidate columns: a real line qualifies in several segments; a
+        # one-segment fluke (grain, short content) never does.
+        min_segs = 1 if S == 1 else max(2, int(np.ceil(min_run / sh)))
+        cand = np.flatnonzero(qual.sum(axis=0) >= min_segs)
+        cand = cand[(cand >= inner_off) & (cand < inner_off + (x1 - x0))]
+        bands = []
+        if cand.size:
+            for grp in np.split(cand, np.flatnonzero(np.diff(cand) > 2) + 1):
+                if grp.size <= max_width:
+                    bands.append((int(grp[0]), int(grp[-1]) + 1))
+
+        # Row-level refinement: mask only rows where the line is visible.
+        for b0, b1 in bands:
+            for x in range(b0, b1):
+                qcol = qual[:, x]
+                if not qcol.any():
+                    continue
+                c = int(ch_x[x])
+                f0, f1 = max(0, x - w2), max(0, x - w1)
+                g0, g1 = min(Wt, x + 1 + w1), min(Wt, x + 1 + w2)
+                fl = np.concatenate(
+                    [tile8[:, a:b, c] for a, b in ((f0, f1), (g0, g1)) if b > a],
+                    axis=1)
+                if fl.size == 0:
+                    continue
+                rdev = (tile8[:, x, c].astype(np.float32)
+                        - np.median(fl.astype(np.float32), axis=1)) * dsign[x]
+                rows_q = np.repeat(qcol, sh)[:H]
+                rthr = np.repeat(
+                    np.maximum(1.0, 0.4 * devsig[:, x].clip(min=0)), sh)[:H]
+                full[:, x0 + (x - inner_off)] |= (rows_q & (rdev >= rthr)).astype(np.uint8)
+        if on_progress is not None:
+            on_progress(done / len(xs))
+
+    full = cv2.morphologyEx(full, cv2.MORPH_CLOSE, np.ones((65, 1), np.uint8))
+    full = cv2.dilate(full, np.ones((1, 3), np.uint8))  # cover soft stripe edges
+
+    bands_out = []
+    n, lab, stats, cent = cv2.connectedComponentsWithStats(full, 8)
+    keep = np.zeros(n, bool)
+    for i in range(1, n):
+        if stats[i, 3] >= min_run and stats[i, 2] <= max_width + 2:
+            keep[i] = True
+            bands_out.append(StripeBand(
+                x=int(round(cent[i][0])), y=int(round(cent[i][1])),
+                width=int(stats[i, 2]), height=int(stats[i, 3]),
+                area=int(stats[i, 4]),
+            ))
+    full = keep[lab].astype(np.uint8) if keep.any() else np.zeros_like(full)
+    return StripeResult(image_width=W, image_height=H,
+                        sensitivity=int(sensitivity), mask=full, bands=bands_out)
+
+
+def repair_stripes(img, mask, on_progress=None, is_cancelled=None):
+    """Fill vertical stripe pixels in place; returns img for convenience.
+
+    The detected mask is a spatial hint, not a hard repair boundary. Within
+    a small corridor around each hinted band, every row is checked for the
+    same signed, channel-specific deviation that identified the stripe. The
+    strongest supported deviant run is repaired even after the line drifts
+    away from the hint; a bounded vertical search margin similarly bridges
+    detection dropouts only when fresh row evidence remains. Clean content
+    elsewhere in the corridor is left bit-identical.
+
+    Both the row baseline and the interpolation anchors are medians taken a
+    few columns away from the repaired run, rather than its immediate (and
+    often still polluted) neighbours. Runs in the native dtype, so 16-bit
+    depth and a BGRA alpha channel survive untouched.
+    """
+    H, W = mask.shape
+    ch = 1 if img.ndim == 2 else min(img.shape[2], 3)
+    col_has = mask.any(axis=0)
+    edges = np.flatnonzero(np.diff(
+        np.concatenate(([False], col_has, [False])).astype(np.int8)))
+    spans = edges.reshape(-1, 2)
+    total = len(spans)
+    anchor_gap = 2
+    anchor_width = 4
+    for done, (b0, b1) in enumerate(spans, start=1):
+        _check_cancel(is_cancelled)
+        b0, b1 = int(b0), int(b1)
+        hinted_rows = mask[:, b0:b1].any(axis=1)
+        row_edges = np.flatnonzero(np.diff(np.concatenate(
+            ([False], hinted_rows, [False])).astype(np.int8)))
+        if row_edges.size == 0:
+            continue
+        # Column-stat detection can lose a drifting stripe for a few
+        # segments. Search a bounded vertical margin around each masked run,
+        # but write there only when fresh row evidence confirms the stripe.
+        include_rows = np.zeros(H, bool)
+        row_pad = 2048
+        for r0, r1 in row_edges.reshape(-1, 2):
+            include_rows[max(0, r0 - row_pad):min(H, r1 + row_pad)] = True
+        row_ids = np.flatnonzero(include_rows)
+
+        band_width = b1 - b0
+        pad = max(8, min(32, 3 * band_width))
+        c0, c1 = max(0, b0 - pad), min(W, b1 + pad)
+        l0 = max(0, c0 - anchor_gap - anchor_width)
+        l1 = max(0, c0 - anchor_gap)
+        r0 = min(W, c1 + anchor_gap)
+        r1 = min(W, c1 + anchor_gap + anchor_width)
+        a0 = min(c0, l0) if l1 > l0 else c0
+        a1 = max(c1, r1) if r1 > r0 else c1
+        if img.ndim == 2:
+            source = img[row_ids, a0:a1].astype(np.float64)
+        else:
+            source = img[row_ids, a0:a1, :ch].astype(np.float64)
+        hint = mask[row_ids, c0:c1].astype(bool)
+
+        left = np.median(source[:, l0 - a0:l1 - a0], axis=1) \
+            if l1 > l0 else None
+        right = np.median(source[:, r0 - a0:r1 - a0], axis=1) \
+            if r1 > r0 else None
+        if left is None and right is None:
+            continue  # no clean pixels from which to build a baseline
+        both_sides = left is not None and right is not None
+        if left is None:
+            left = right
+        if right is None:
+            right = left
+        if both_sides:
+            left_pos = (l0 + l1 - 1) / 2.0
+            right_pos = (r0 + r1 - 1) / 2.0
+            t = ((np.arange(c0, c1, dtype=np.float64) - left_pos)
+                 / (right_pos - left_pos))
+        else:
+            t = np.zeros(c1 - c0, dtype=np.float64)
+        if img.ndim == 2:
+            baseline = left[:, None] * (1 - t)[None, :] \
+                + right[:, None] * t[None, :]
+        else:
+            baseline = left[:, None, :] * (1 - t)[None, :, None] \
+                + right[:, None, :] * t[None, :, None]
+        corridor = source[:, c0 - a0:c1 - a0]
+        deviation = corridor - baseline
+
+        # A stripe keeps its colour and polarity along the band. Select the
+        # strongest channel from the hint, then use it only to locate the
+        # horizontal extent; all colour channels are interpolated together.
+        if img.ndim == 2:
+            channel = None
+            sign = 1.0 if np.median(deviation[hint]) >= 0 else -1.0
+        else:
+            shifts = np.array([
+                np.median(deviation[:, :, c][hint]) for c in range(ch)
+            ])
+            channel = int(np.argmax(np.abs(shifts)))
+            sign = 1.0 if shifts[channel] >= 0 else -1.0
+        signed = deviation * sign if channel is None \
+            else deviation[:, :, channel] * sign
+        amplitude = np.full(row_ids.size, np.nan)
+        hint_rows = np.flatnonzero(hint.any(axis=1))
+        if hint_rows.size:
+            amplitude[hint_rows] = np.nanpercentile(
+                np.where(hint[hint_rows], signed[hint_rows], np.nan),
+                75, axis=1)
+        valid_amplitude = amplitude[np.isfinite(amplitude)]
+        if valid_amplitude.size == 0:
+            continue
+        band_amplitude = float(np.percentile(valid_amplitude, 75))
+        # Rows in the vertical search margin have no hint of their own; use
+        # the masked band's strength as their evidence threshold.
+        amplitude = np.where(
+            np.isfinite(amplitude), amplitude, band_amplitude)
+        value_scale = np.iinfo(img.dtype).max / 255.0 \
+            if img.dtype.kind in "iu" else 1.0
+        thresholds = np.maximum(1.5 * value_scale, 0.35 * amplitude)
+        hot = cv2.morphologyEx(
+            (signed >= thresholds[:, None]).astype(np.uint8),
+            cv2.MORPH_CLOSE, np.ones((1, 3), np.uint8)).astype(bool)
+        detached_min = max(1.5 * value_scale, 0.5 * band_amplitude)
+
+        for ri, y in enumerate(row_ids):
+            if ri % 256 == 0:
+                _check_cancel(is_cancelled)
+            expanded = hint[ri].copy()
+            hot_edges = np.flatnonzero(np.diff(np.concatenate(
+                ([False], hot[ri], [False])).astype(np.int8)))
+            best_run = None
+            best_score = -np.inf
+            for h0, h1 in hot_edges.reshape(-1, 2):
+                touching = hint[ri, h0:h1].any()
+                peak = float(signed[ri, h0:h1].max())
+                # A drifting line can lose contact with its fixed-column
+                # hint. Permit a detached run only when its peak is supported
+                # by the band's overall strength; slight preference for a
+                # touching run suppresses unrelated texture in the corridor.
+                if not touching and peak < detached_min:
+                    continue
+                score = peak * (1.25 if touching else 1.0)
+                if score > best_score:
+                    best_score = score
+                    best_run = (h0, h1)
+            if best_run is not None:
+                expanded[best_run[0]:best_run[1]] = True
+            run_edges = np.flatnonzero(np.diff(np.concatenate(
+                ([False], expanded, [False])).astype(np.int8)))
+            for s0, s1 in run_edges.reshape(-1, 2):
+                x0, x1 = c0 + int(s0), c0 + int(s1)
+                al0 = max(a0, x0 - anchor_gap - anchor_width)
+                al1 = max(a0, x0 - anchor_gap)
+                ar0 = min(a1, x1 + anchor_gap)
+                ar1 = min(a1, x1 + anchor_gap + anchor_width)
+                lv = np.median(source[ri, al0 - a0:al1 - a0], axis=0) \
+                    if al1 > al0 else None
+                rv = np.median(source[ri, ar0 - a0:ar1 - a0], axis=0) \
+                    if ar1 > ar0 else None
+                if lv is None and rv is None:
+                    continue
+                if lv is None:
+                    lv = rv
+                if rv is None:
+                    rv = lv
+                rt = (np.arange(x1 - x0, dtype=np.float64) + 1.0) \
+                    / (x1 - x0 + 1.0)
+                fill = lv * (1 - rt) + rv * rt if img.ndim == 2 \
+                    else lv[None, :] * (1 - rt)[:, None] \
+                    + rv[None, :] * rt[:, None]
+                if img.dtype.kind in "iu":
+                    fill = np.rint(fill).clip(0, np.iinfo(img.dtype).max)
+                if img.ndim == 2:
+                    img[y, x0:x1] = fill.astype(img.dtype)
+                else:
+                    img[y, x0:x1, :ch] = fill.astype(img.dtype)
+        if on_progress is not None:
+            on_progress(done / total)
+    return img
