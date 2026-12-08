@@ -242,6 +242,16 @@ def _dust_remove_cli(args):
                 tilted_bands = len(tracks)
                 tilted_pixels = int(tilted_mask.sum())
                 del tilted_mask
+        hair_count = 0
+        hair_pixels = 0
+        if getattr(args, "hairs", False):
+            from negativecutter_core import hairs as hairs_mod
+            hair_result = hairs_mod.detect_hairs(
+                repaired, sensitivity=args.sensitivity)
+            if hair_result.mask.any():
+                hairs_mod.repair_hairs(repaired, hair_result)
+                hair_count = hair_result.count
+                hair_pixels = int(hair_result.mask.sum())
         spot_count = 0
         masked_pixels = 0
         if not getattr(args, "no_dust", False):
@@ -271,6 +281,8 @@ def _dust_remove_cli(args):
         "stripePixels": stripe_pixels,
         "tiltedStripeBands": tilted_bands,
         "tiltedStripePixels": tilted_pixels,
+        "hairCount": hair_count,
+        "hairPixels": hair_pixels,
         "elapsedSec": round(time.time() - t0, 2),
     }, separators=(",", ":")))
     return 0
@@ -329,6 +341,8 @@ def main():
                             type=int, default=40)
         parser.add_argument("--tilted-max-step", dest="tilted_max_step",
                             type=float, default=25.0)
+        parser.add_argument("--hairs", action="store_true",
+                            help="also detect and repair soft dust hairs/scratches")
         try:
             args = parser.parse_args(sys.argv[1:])
         except SystemExit:

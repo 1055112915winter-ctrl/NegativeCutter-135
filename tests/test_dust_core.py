@@ -9,7 +9,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from negativecutter_core import dust
+from negativecutter_core import dust, hairs
 
 
 def _gradient(h=400, w=600, value=120):
@@ -230,6 +230,32 @@ class IoTest(unittest.TestCase):
     def test_imread_missing_file_raises(self):
         with self.assertRaises((FileNotFoundError, ValueError)):
             dust.imread_any("/nonexistent/definitely-missing.tif")
+
+
+class HairTest(unittest.TestCase):
+    def test_soft_hair_on_dark_background_is_removed(self):
+        img = np.full((600, 600, 3), 40, np.uint8)
+        pts = np.array([[100, 120], [140, 200], [200, 240], [230, 330]], np.int32)
+        cv2.polylines(img, [pts], False, (200, 200, 200), 3, cv2.LINE_AA)
+        img = cv2.GaussianBlur(img, (9, 9), 0)
+
+        result = hairs.detect_hairs(img)
+        self.assertGreater(int(result.mask.sum()), 0)
+        out = hairs.repair_hairs(img.copy(), result)
+
+        clean = cv2.GaussianBlur(
+            np.full_like(img, 40), (9, 9), 0)
+        mask = result.mask.astype(bool)
+        delta = np.abs(out[mask].astype(int) - clean[mask].astype(int))
+        self.assertLess(float(delta.mean()), 12)
+
+    def test_bright_blob_is_not_a_hair(self):
+        img = np.full((600, 600, 3), 40, np.uint8)
+        cv2.circle(img, (300, 300), 70, (200, 200, 200), -1)
+        img = cv2.GaussianBlur(img, (9, 9), 0)
+
+        result = hairs.detect_hairs(img)
+        self.assertEqual(int(result.mask[300, 300]), 0)
 
 
 if __name__ == "__main__":

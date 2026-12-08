@@ -156,6 +156,8 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
                 continue
 
             tracks = []
+            hair_count = 0
+            hair_pixels = 0
             try:
                 array = dust.imread_any(dusted)
                 tracks = tilted_stripes.detect_tilted_stripes(
@@ -171,6 +173,14 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
                     del tilted_mask
                 else:
                     tilted_pixels = 0
+                if args.hairs:
+                    from negativecutter_core import hairs as hairs_mod
+                    hair_result = hairs_mod.detect_hairs(array)
+                    if hair_result.mask.any():
+                        array = hairs_mod.repair_hairs(array, hair_result)
+                        dust.write_image(dusted, array)
+                        hair_count = hair_result.count
+                        hair_pixels = int(hair_result.mask.sum())
                 del array
             except Exception as exc:
                 tilted_pixels = 0
@@ -198,6 +208,8 @@ def _process_source(source: Path, args, out_root: Path, stage_root: Path,
                 "stripePixels": dust_report.get("stripePixels"),
                 "tiltedBands": len(tracks),
                 "tiltedPixels": tilted_pixels,
+                "hairCount": hair_count,
+                "hairPixels": hair_pixels,
             })
             crop_path.unlink(missing_ok=True)
             dusted.unlink(missing_ok=True)
@@ -229,6 +241,8 @@ def main() -> int:
     parser.add_argument("--dust-timeout", type=int, default=180)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--hairs", action="store_true",
+                        help="repair soft dust hairs after tilted stripes")
     parser.add_argument("--allow-review", action="store_true",
                         help="fall back to core review frames when instax detection is low-confidence")
     args = parser.parse_args()
