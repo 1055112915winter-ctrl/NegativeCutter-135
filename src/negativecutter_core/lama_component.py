@@ -237,8 +237,10 @@ def repair_all_lines(array, *, chunk=1024, flat_range=22.0,
     scanner line that was vertical in the scan becomes horizontal here.
     Run the same detector on the transposed image for those lines and
     process both orientations.  Colored full-width lines are recognised by
-    a relaxed span/strength gate; flat backgrounds use the classical fill,
-    content areas go through the optional LaMa component.
+    a relaxed span/strength gate that also accepts a few degrees of tilt,
+    with shorter row segments so such a line stays a narrow peak; flat
+    backgrounds use the classical fill, content areas go through the
+    optional LaMa component.
     """
     root = Path(root) if root else component_root()
     installed = is_installed(root)
@@ -275,7 +277,8 @@ def repair_all_lines(array, *, chunk=1024, flat_range=22.0,
     horizontal = np.ascontiguousarray(array.transpose(1, 0, 2))
     tracks_h = tilted_stripes.detect_tilted_stripes(
         horizontal, min_dev=4.5, min_span_ratio=0.5,
-        min_strength=4.5, max_step_bad_ratio=0.8)
+        min_strength=4.5, max_step_bad_ratio=0.8,
+        max_slope=0.06, seg_rows=128)
     if tracks_h:
         horizontal = _process(horizontal, tracks_h, transpose_mask=True)
         array[:] = horizontal.transpose(1, 0, 2)

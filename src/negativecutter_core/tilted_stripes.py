@@ -32,6 +32,8 @@ _CHANNEL_INDEX = {
 _SEG_ROWS = 256
 _LINK_PX = 10
 _BASELINE_WINDOW = 41
+_WIDE_BASELINE = 96
+_RAW_FLANK_RATIO = 0.7
 _FLANK = 8
 _FLANK_RATIO = 0.55
 
@@ -77,6 +79,30 @@ def _peak_width(dev, x, threshold):
     while hi + 1 < dev.size and abs(dev[hi + 1]) >= half:
         hi += 1
     return max(1, hi - lo + 1)
+
+
+def _raw_flank_ratio(column, x, window=_WIDE_BASELINE):
+    """How much of the raw excursion survives one ``_FLANK`` away from ``x``.
+
+    ``_is_peak`` runs the same flank check on the local-median residual, which
+    follows a broad smooth haze and turns its edge into a narrow spike.  Here
+    the baseline is the far background (±``window``), so a real 1-2px line is
+    back to background within a few pixels while a colour cast is not.
+    """
+    lo, hi = max(0, x - window), min(column.size, x + window + 1)
+    if hi - lo < 3:
+        return 0.0
+    seg = column[lo:hi].astype(np.float64)
+    edge = max(4, window // 5)
+    base = float(np.median(np.concatenate((seg[:edge], seg[-edge:]))))
+    dev = seg - base
+    k = x - lo
+    if k - _FLANK < 0 or k + _FLANK >= dev.size:
+        return 0.0
+    peak = abs(dev[k])
+    if peak <= 0:
+        return 0.0
+    return max(abs(dev[k - _FLANK]), abs(dev[k + _FLANK])) / peak
 
 
 def _track_channel(excess, luma, min_dev, min_span, max_slope, max_width,
@@ -155,6 +181,14 @@ def _track_channel(excess, luma, min_dev, min_span, max_slope, max_width,
         stripe_width = _peak_width(dev, peak_x, thr)
         if stripe_width > max_width:
             continue  # a broad plateau is a step/edge, not a thin stripe
+        sampled = points[::max(1, len(points) // 8)][:8]
+        quiet = []
+        for (yc, x, _dev) in sampled:
+            ry0 = max(0, int(yc) - seg_rows // 2)
+            ry1 = min(height, int(yc) + seg_rows // 2)
+            quiet.append(_raw_flank_ratio(excess[ry0:ry1].mean(axis=0), x))
+        if np.median(quiet) > _RAW_FLANK_RATIO:
+            continue  # a smooth colour haze, not a thin stripe
         # A photo/border junction is a large luminance step.  Real faint
         # stripes sit on a locally flat background, so a wide-flank step
         # above 25 levels means the "line" is an edge fringe: do not repair.
@@ -214,18 +248,22 @@ def detect_tilted_stripes(img, *, min_dev=4.5, min_span=None,
                           max_width=40, max_step=25.0,
                           min_strength=7.5, step_level=12.0,
                           max_step_bad_ratio=0.4,
+                          seg_rows=_SEG_ROWS,
                           max_tracks=24, is_cancelled=None):
     """Find faint coloured stripes that drift across columns.
 
     ``min_dev`` is in 8-bit levels; ``min_span`` defaults to
     ``max(600, min_span_ratio * image_height)``.  ``max_slope`` is in pixels
     per row, so the default 0.03 accepts lines tilted up to about 1.7 degrees.
-    ``max_width`` and ``max_step`` reject broad plateaus and photo/border
-    luminance steps: a real stripe is narrower and sits on a locally flat
-    background.  ``min_strength`` requires a clearly visible line instead of
-    a marginal chroma ripple; ``max_step_bad_ratio`` additionally rejects a
-    track when more than that fraction of its span shows a left/right step
-    above ``step_level`` (water streaks, fabric and other busy content).
+    ``seg_rows`` is the height of the row segments whose column statistics are
+    compared: a short segment keeps a tilted line narrow, while a long one
+    averages it away.  ``max_width`` and ``max_step`` reject broad plateaus and
+    photo/border luminance steps: a real stripe is narrower and sits on a
+    locally flat background.  ``min_strength`` requires a clearly visible line
+    instead of a marginal chroma ripple; ``max_step_bad_ratio`` additionally
+    rejects a track when more than that fraction of its span shows a
+    left/right step above ``step_level`` (water streaks, fabric and other
+    busy content).
     Repairing is destructive on textured content, so these gates are
     deliberately strict: a missed faint line is preferable to eaten detail.
     Raise ``max_step`` only when repairing a line that genuinely crosses a
@@ -245,7 +283,7 @@ def detect_tilted_stripes(img, *, min_dev=4.5, min_span=None,
         excess = _excess(bgr8, channel)
         for stripe in _track_channel(
                 excess, luma, min_dev, min_span, max_slope,
-                max_width, max_step, _SEG_ROWS, _LINK_PX, is_cancelled,
+                max_width, max_step, seg_rows, _LINK_PX, is_cancelled,
                 min_strength=min_strength, step_level=step_level,
                 max_step_bad_ratio=max_step_bad_ratio):
             stripe.channel = channel
