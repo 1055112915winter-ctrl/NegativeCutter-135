@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from negativecutter_core.polaroid import (
     PolaroidCard,
     _fill_missing_photo_boxes,
+    best_border_rotation,
     bottom_border_rotation,
     detect_polaroid_cards,
     rectify_card,
@@ -400,6 +401,24 @@ class PhotoBoxFallbackTest(unittest.TestCase):
         np.testing.assert_allclose(
             cards[2].photo_corners,
             [[410, 5], [490, 5], [490, 160], [410, 160]], atol=1.0)
+
+
+class BorderRotationTest(unittest.TestCase):
+    def test_measured_border_beats_a_fooled_photo_box(self):
+        card = np.full((1000, 800, 3), 30, np.uint8)
+        card[:300] = 240
+        card[900:] = 240
+        photo_box = np.array([[50, 300], [750, 300],
+                              [750, 900], [50, 900]], float)
+
+        self.assertEqual(best_border_rotation(card, photo_box, 1000, 800), 2)
+
+    def test_unmeasurable_border_falls_back_to_photo_box(self):
+        card = np.full((1000, 800, 3), 120, np.uint8)
+        photo_box = np.array([[50, 50], [750, 50],
+                              [750, 900], [50, 900]], float)
+
+        self.assertEqual(best_border_rotation(card, photo_box, 1000, 800), 0)
 
 
 if __name__ == "__main__":

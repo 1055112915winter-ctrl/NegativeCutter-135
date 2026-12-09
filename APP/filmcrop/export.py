@@ -289,7 +289,7 @@ def crop_and_save(
             instant_array = None
             if frame.get("corners"):
                 from negativecutter_core.polaroid import (
-                    bottom_border_rotation,
+                    best_border_rotation,
                     quad_output_size,
                     rectify_card,
                     rectify_points,
@@ -312,15 +312,23 @@ def crop_and_save(
                     continue
                 source_array = tiff_array if tiff_array is not None else np.array(img)
                 instant_array = rectify_card(source_array, quad, out_w, out_h)
-                if frame.get("photoBox"):
-                    card_quad = np.asarray(frame["corners"], dtype=np.float64)
-                    card_w, card_h = quad_output_size(card_quad)
-                    photo_in_card = rectify_points(
-                        frame["photoBox"], card_quad, card_w, card_h)
-                    rotation = bottom_border_rotation(
-                        photo_in_card, card_h, card_w)
-                    if rotation:
-                        instant_array = np.rot90(instant_array, rotation)
+                card_quad = np.asarray(frame["corners"], dtype=np.float64)
+                card_w, card_h = quad_output_size(card_quad)
+                photo_in_card = rectify_points(
+                    frame["photoBox"], card_quad, card_w, card_h) \
+                    if frame.get("photoBox") else None
+                if target == "card":
+                    probe_card = instant_array
+                else:
+                    probe_h = 480
+                    probe_w = max(2, int(round(probe_h * card_w / max(card_h, 1))))
+                    probe_card = rectify_card(source_array, card_quad, probe_w, probe_h)
+                rotation = (best_border_rotation(probe_card, photo_in_card,
+                                                 card_h, card_w)
+                            if photo_in_card is not None
+                            else card_border_rotation(probe_card))
+                if rotation:
+                    instant_array = np.rot90(instant_array, rotation)
 
             if tiff_array is not None:
                 from filmcrop._vendor import tifffile

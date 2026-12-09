@@ -817,6 +817,70 @@ def bottom_border_rotation(photo_box: np.ndarray,
     return {"bottom": 0, "top": 2, "left": 1, "right": 3}[ranked[0][0]]
 
 
+def card_border_widths(image: np.ndarray, *, white_fraction: float = 0.98,
+                      max_std: float = 8.0, margin: float = 15.0) -> dict:
+    """Measured white border widths of a rectified card, per side."""
+    gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    gray = gray.astype(np.float32)
+    height, width = gray.shape
+    if height < 4 or width < 4:
+        return {"top": 0, "bottom": 0, "left": 0, "right": 0}
+    ring = np.concatenate([
+        gray[:5].ravel(), gray[-5:].ravel(),
+        gray[:, :5].ravel(), gray[:, -5:].ravel(),
+    ])
+    level = float(np.median(ring))
+    white = gray >= max(0.0, level - margin)
+    row_fraction = white.mean(axis=1)
+    row_std = gray.std(axis=1)
+    col_fraction = white.mean(axis=0)
+    col_std = gray.std(axis=0)
+
+    def _run(fraction, std):
+        count = 0
+        for index in range(len(fraction)):
+            if fraction[index] >= white_fraction and std[index] <= max_std:
+                count += 1
+            else:
+                break
+        return count
+
+    return {
+        "top": _run(row_fraction, row_std),
+        "bottom": _run(row_fraction[::-1], row_std[::-1]),
+        "left": _run(col_fraction, col_std),
+        "right": _run(col_fraction[::-1], col_std[::-1]),
+    }
+
+
+def best_border_rotation(card_image: np.ndarray, photo_box: np.ndarray,
+                         out_h: int, out_w: int) -> int:
+    """Prefer the measured card border; fall back to the photo-box widths.
+
+    Bright photo content at the border can fool the photo-box measurement;
+    the physical white border is the authoritative wide side.  Dim or
+    textured borders that cannot be measured fall back to the old estimate.
+    """
+    widths = card_border_widths(card_image)
+    ranked = sorted(widths.items(), key=lambda item: item[1], reverse=True)
+    min_dim = max(1, min(out_h, out_w))
+    if (ranked[0][1] >= max(30.0, 0.02 * min_dim)
+            and ranked[0][1] - ranked[1][1] >= max(20.0, 0.01 * min_dim)):
+        return {"bottom": 0, "top": 2, "left": 1, "right": 3}[ranked[0][0]]
+    return bottom_border_rotation(photo_box, out_h, out_w)
+
+
+def card_border_rotation(image: np.ndarray, *, white_fraction: float = 0.98,
+                         max_std: float = 8.0, margin: float = 15.0) -> int:
+    """Return the rotation from the measured card border widths."""
+    widths = card_border_widths(
+        image, white_fraction=white_fraction, max_std=max_std, margin=margin)
+    ranked = sorted(widths.items(), key=lambda item: item[1], reverse=True)
+    if ranked[0][1] - ranked[1][1] < 1.0:
+        return 0
+    return {"bottom": 0, "top": 2, "left": 1, "right": 3}[ranked[0][0]]
+
+
 def crop_polaroid_cards(arr: np.ndarray,
                         detections: list[PolaroidCard] | None = None, *,
                         target: str = "card") -> list[dict]:
