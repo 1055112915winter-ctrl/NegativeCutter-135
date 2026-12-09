@@ -38,6 +38,7 @@ a = Analysis(
         'filmcrop.export',
         'filmcrop.api',
         'filmcrop.diagnostics',
+        'filmcrop.batch',
         # canonical shared detection core
         'negativecutter_core',
         'negativecutter_core.detector',
@@ -47,6 +48,9 @@ a = Analysis(
         'negativecutter_core.medium_format',
         'negativecutter_core.errors',
         'negativecutter_core.dust',
+        'negativecutter_core.hairs',
+        'negativecutter_core.tilted_stripes',
+        'negativecutter_core.lama_component',
         'negativecutter_core.polaroid',
         # GUI modules
         'filmcrop.gui',
@@ -54,6 +58,7 @@ a = Analysis(
         'filmcrop.gui.image_view',
         'filmcrop.gui.frame_item',
         'filmcrop.gui.export_dialog',
+        'filmcrop.gui.batch_dialog',
         'filmcrop.gui.theme',
         'filmcrop.gui.style_sheet',
         'filmcrop.gui.logo',

@@ -235,6 +235,11 @@ class MainWindow(QMainWindow):
         self._btn_detect.clicked.connect(self._on_detect)
         c1.addWidget(self._btn_detect)
 
+        self._btn_batch = QPushButton("批量处理…")
+        self._btn_batch.setToolTip("对整个文件夹做裁切与除尘")
+        self._btn_batch.clicked.connect(self._on_batch)
+        c1.addWidget(self._btn_batch)
+
         panel_layout.addWidget(card1)
 
         # ── Card 2: 帧列表 + 坐标编辑 ──
@@ -598,6 +603,15 @@ class MainWindow(QMainWindow):
         QApplication.processEvents()
         self._image_view.load_image(path)
         return source_fmt, bit_depth
+
+    def _on_batch(self):
+        from filmcrop.gui.batch_dialog import BatchDialog
+
+        dialog = BatchDialog(
+            self,
+            default_format=self._film_format_combo.currentData() or "instax",
+        )
+        dialog.exec()
 
     def _on_detect(self):
         if not self._image_path:
