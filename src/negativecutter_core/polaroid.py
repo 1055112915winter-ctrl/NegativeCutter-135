@@ -819,37 +819,63 @@ def bottom_border_rotation(photo_box: np.ndarray,
 
 def card_border_widths(image: np.ndarray, *, white_fraction: float = 0.98,
                       max_std: float = 8.0, margin: float = 15.0) -> dict:
-    """Measured white border widths of a rectified card, per side."""
+    """Measured white border widths of a rectified card, per side.
+
+    A row/column counts as border while almost all of its pixels reach the
+    card's white level, its average brightness still sits close to that
+    level (a near-white photo band is not a border, however few dark details
+    it has) and the white pixels are evenly lit.  Pixels darker than the
+    white level are clamped to it before the average/spread is measured, so
+    dust specks and the shadowed card edge cannot hide a real, gently
+    gradient-lit wide border.
+
+    The outermost 2% of the crop is ignored and added back to each run: the
+    refined card quad can include a strip of dark scanner bed or a shadowed
+    rim, and a whole card-edge band of dark pixels would otherwise abort the
+    border run before it starts.  The same 2% margin is what photo-region
+    detection already excludes.
+    """
     gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     gray = gray.astype(np.float32)
     height, width = gray.shape
     if height < 4 or width < 4:
         return {"top": 0, "bottom": 0, "left": 0, "right": 0}
+    edge = max(2, int(round(0.02 * min(height, width))))
+    if height - 2 * edge < 8 or width - 2 * edge < 8:
+        edge = 0
+    gray = gray[edge:height - edge, edge:width - edge]
+    height, width = gray.shape
     ring = np.concatenate([
         gray[:5].ravel(), gray[-5:].ravel(),
         gray[:, :5].ravel(), gray[:, -5:].ravel(),
     ])
     level = float(np.median(ring))
-    white = gray >= max(0.0, level - margin)
+    white_level = max(0.0, level - margin)
+    white = gray >= white_level
+    np.maximum(gray, white_level, out=gray)
+    bright_level = level - max(4.0, 0.4 * margin)
     row_fraction = white.mean(axis=1)
+    row_bright = gray.mean(axis=1) >= bright_level
     row_std = gray.std(axis=1)
     col_fraction = white.mean(axis=0)
+    col_bright = gray.mean(axis=0) >= bright_level
     col_std = gray.std(axis=0)
 
-    def _run(fraction, std):
+    def _run(fraction, bright, std):
         count = 0
         for index in range(len(fraction)):
-            if fraction[index] >= white_fraction and std[index] <= max_std:
+            if (fraction[index] >= white_fraction and bright[index]
+                    and std[index] <= max_std):
                 count += 1
             else:
                 break
-        return count
+        return count + edge if count else 0
 
     return {
-        "top": _run(row_fraction, row_std),
-        "bottom": _run(row_fraction[::-1], row_std[::-1]),
-        "left": _run(col_fraction, col_std),
-        "right": _run(col_fraction[::-1], col_std[::-1]),
+        "top": _run(row_fraction, row_bright, row_std),
+        "bottom": _run(row_fraction[::-1], row_bright[::-1], row_std[::-1]),
+        "left": _run(col_fraction, col_bright, col_std),
+        "right": _run(col_fraction[::-1], col_bright[::-1], col_std[::-1]),
     }
 
 
@@ -857,17 +883,47 @@ def best_border_rotation(card_image: np.ndarray, photo_box: np.ndarray,
                          out_h: int, out_w: int) -> int:
     """Prefer the measured card border; fall back to the photo-box widths.
 
-    Bright photo content at the border can fool the photo-box measurement;
-    the physical white border is the authoritative wide side.  Dim or
-    textured borders that cannot be measured fall back to the old estimate.
+    Bright photo content at the card edge can fool either estimate, so the
+    two are cross-checked.  A dim or textured border that cannot be measured
+    keeps the photo-box estimate.
+
+    When both are usable but disagree, the measured side is compared with
+    the photo-box margins.  The photo box wins unless its own winning side is
+    contradicted by the measurement: when the margin it saw on that side is
+    far wider than the measured border there, the photo box over-measured
+    that side, and the measured wide border on another side is the real one.
+    If the photo-box winner is corroborated, the extra measured pixels are
+    bright photo content leaking into the border and the photo box wins.
     """
     widths = card_border_widths(card_image)
     ranked = sorted(widths.items(), key=lambda item: item[1], reverse=True)
-    min_dim = max(1, min(out_h, out_w))
-    if (ranked[0][1] >= max(30.0, 0.10 * min_dim)
-            and ranked[0][1] - ranked[1][1] >= max(30.0, 0.05 * min_dim)):
-        return {"bottom": 0, "top": 2, "left": 1, "right": 3}[ranked[0][0]]
-    return bottom_border_rotation(photo_box, out_h, out_w)
+    side, width = ranked[0]
+    measured = {"bottom": 0, "top": 2, "left": 1, "right": 3}[side]
+    fallback = bottom_border_rotation(photo_box, out_h, out_w)
+    # Measured widths live in card-image pixels, which may be a downscaled
+    # probe of the output crop, so gate them against the image itself.
+    image_short = max(1.0, float(min(card_image.shape[:2])))
+    if (width < max(30.0, 0.02 * image_short)
+            or width - ranked[1][1] < max(20.0, 0.01 * image_short)):
+        return fallback
+    if measured == fallback:
+        return measured
+    pts = np.asarray(photo_box, np.float64).reshape(-1, 2)
+    photo_margins = {
+        "bottom": (out_h - 1) - float(pts[:, 1].max()),
+        "top": float(pts[:, 1].min()),
+        "left": float(pts[:, 0].min()),
+        "right": (out_w - 1) - float(pts[:, 0].max()),
+    }
+    out_short = max(1.0, float(min(out_h, out_w)))
+    fallback_side = {0: "bottom", 2: "top", 1: "left", 3: "right"}[fallback]
+    photo_winner = max(0.0, photo_margins[fallback_side]) / out_short
+    measured_winner = widths[fallback_side] / image_short
+    measured_fraction = width / image_short
+    if (measured_fraction >= 0.15
+            and measured_winner < 0.6 * photo_winner):
+        return measured
+    return fallback
 
 
 def card_border_rotation(image: np.ndarray, *, white_fraction: float = 0.98,

@@ -413,6 +413,85 @@ class BorderRotationTest(unittest.TestCase):
 
         self.assertEqual(best_border_rotation(card, photo_box, 1000, 800), 2)
 
+    def test_gradient_wide_border_beats_clean_narrow_side(self):
+        # The wide bottom border carries a gentle lighting gradient and a few
+        # dark specks along the card edge, while the right border is cleaner
+        # but narrower.  The measured bottom must still win.
+        card = np.full((1000, 800), 120, np.uint8)
+        card[:40] = 245
+        card[:, :40] = 245
+        card[:, 680:] = 245
+        card[820:] = np.linspace(238, 250, 800).astype(np.uint8)
+        card[820:, :4] = 45
+        photo_box = np.array([[40, 40], [680, 40],
+                              [680, 820], [40, 820]], float)
+
+        self.assertEqual(best_border_rotation(card, photo_box, 1000, 800), 0)
+
+    def test_dark_edge_band_keeps_narrow_top_border_narrow(self):
+        # Upright card with the wide border at the bottom, but the crop ends
+        # in a dark scanner-bed band.  The measurable top border is the real
+        # narrow one and matches its photo-box margin, so it must not flip
+        # the card upside down.
+        card = np.full((1000, 800), 120, np.uint8)
+        card[:72] = 245
+        card[:, :40] = 245
+        card[:, 760:] = 245
+        card[820:] = 245
+        card[994:] = 25
+        photo_box = np.array([[40, 72], [759, 72],
+                              [759, 819], [40, 819]], float)
+
+        self.assertEqual(best_border_rotation(card, photo_box, 1000, 800), 0)
+
+    def test_near_white_photo_band_is_not_a_border(self):
+        # A near-white photo band with a few dark details is much brighter
+        # than photo content but still below the card's white level; it must
+        # not be measured as a wide border and flip the card.
+        card = np.full((1000, 800), 120, np.uint8)
+        card[:40] = 245
+        card[:, :40] = 245
+        card[:, 760:] = 245
+        card[820:] = 245
+        card[40:500] = 238
+        card[40:500, 200] = 0
+        card[40:500, 400] = 0
+        card[40:500, 600] = 0
+        photo_box = np.array([[40, 40], [759, 40],
+                              [759, 819], [40, 819]], float)
+
+        self.assertEqual(best_border_rotation(card, photo_box, 1000, 800), 0)
+
+    def test_bright_photo_leak_does_not_override_photo_box(self):
+        # Bright sky at the top of the photo is as luminous as the border,
+        # so the measured top run leaks into it.  The photo box's bottom
+        # margin is corroborated by the measurement, so the card stays
+        # upright instead of flipping 180 degrees.
+        card = np.full((1000, 800), 120, np.uint8)
+        card[:40] = 245
+        card[:, :40] = 245
+        card[:, 760:] = 245
+        card[820:] = 245
+        card[40:340] = 245
+        photo_box = np.array([[40, 40], [759, 40],
+                              [759, 819], [40, 819]], float)
+
+        self.assertEqual(best_border_rotation(card, photo_box, 1000, 800), 0)
+
+    def test_measured_wide_border_overrides_a_fooled_photo_box(self):
+        # The photo box thinks the top margin is wide, but the measured
+        # border shows a wide bottom border that the photo box missed on
+        # that side (bright content swallowed it): the measurement wins.
+        card = np.full((1000, 800), 120, np.uint8)
+        card[:40] = 245
+        card[:, :40] = 245
+        card[:, 760:] = 245
+        card[820:] = 245
+        photo_box = np.array([[40, 200], [759, 200],
+                              [759, 939], [40, 939]], float)
+
+        self.assertEqual(best_border_rotation(card, photo_box, 1000, 800), 0)
+
     def test_unmeasurable_border_falls_back_to_photo_box(self):
         card = np.full((1000, 800, 3), 120, np.uint8)
         photo_box = np.array([[50, 50], [750, 50],
