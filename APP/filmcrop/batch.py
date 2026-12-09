@@ -41,8 +41,9 @@ FORMAT_LABELS = {
 
 @dataclass
 class BatchOptions:
-    input_dir: Path
+    input_dir: Path | None
     output_dir: Path
+    sources: list[Path] = field(default_factory=list)
     film_format: str | None = "instax"
     crop_target: str = "card"
     dust: bool = True
@@ -183,13 +184,20 @@ def run_batch(options: BatchOptions, on_progress=None, on_file=None,
     """Process every supported scan in ``options.input_dir``."""
     started = time.time()
     options.output_dir.mkdir(parents=True, exist_ok=True)
-    sources = sorted(
-        path for path in options.input_dir.iterdir()
-        if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS
-    )
+    if options.sources:
+        sources = [Path(path) for path in options.sources
+                   if Path(path).is_file()
+                   and Path(path).suffix.lower() in SUPPORTED_EXTENSIONS]
+    else:
+        candidates = options.input_dir.iterdir() if options.input_dir else []
+        sources = sorted(
+            path for path in candidates
+            if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS
+        )
     summary = BatchSummary(sources=len(sources))
     manifest = {"generatedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 "settings": {
+                    "selectedFiles": len(options.sources),
                     "filmFormat": options.film_format,
                     "cropTarget": options.crop_target,
                     "dust": options.dust,

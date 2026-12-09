@@ -52,12 +52,18 @@ class BatchWorker(QThread):
 
 class BatchDialog(QDialog):
     def __init__(self, parent: QWidget | None = None,
-                 default_format: str | None = "instax"):
+                 default_format: str | None = "instax",
+                 sources: list[Path] | None = None):
         super().__init__(parent)
-        self.setWindowTitle("批量裁切与除尘")
+        self._sources = [Path(path) for path in (sources or [])]
+        self.setWindowTitle(
+            f"批量裁切与除尘（{len(self._sources)} 个文件）"
+            if self._sources else "批量裁切与除尘")
         self.setMinimumSize(680, 560)
         self._worker: BatchWorker | None = None
         self._build_ui(default_format)
+        if self._sources:
+            self._use_sources()
 
     def _build_ui(self, default_format: str | None) -> None:
         root = QVBoxLayout(self)
@@ -71,10 +77,11 @@ class BatchDialog(QDialog):
         self._input_edit.setPlaceholderText("扫描图所在文件夹")
         input_row = QHBoxLayout()
         input_row.addWidget(self._input_edit, 1)
-        pick_in = QPushButton("选择…")
-        pick_in.clicked.connect(self._pick_input)
-        input_row.addWidget(pick_in)
-        form.addRow("输入文件夹", self._wrap(input_row))
+        self._pick_in_btn = QPushButton("选择…")
+        self._pick_in_btn.clicked.connect(self._pick_input)
+        input_row.addWidget(self._pick_in_btn)
+        self._input_label = QLabel("输入文件夹")
+        form.addRow(self._input_label, self._wrap(input_row))
 
         self._output_edit = QLineEdit()
         self._output_edit.setPlaceholderText("裁切与除尘结果输出文件夹")
@@ -162,6 +169,19 @@ class BatchDialog(QDialog):
 
         self._refresh_mode()
 
+    def _use_sources(self) -> None:
+        parent = self._sources[0].parent
+        self._input_label.setText(f"输入文件（{len(self._sources)}）")
+        self._input_edit.setText(parent.as_posix())
+        self._input_edit.setEnabled(False)
+        self._pick_in_btn.setEnabled(False)
+        default_out = parent / "NC批量输出"
+        self._output_edit.setText(default_out.as_posix())
+        self._log.appendPlainText(
+            "已选择 {} 个文件：".format(len(self._sources)))
+        for path in self._sources:
+            self._log.appendPlainText(f"  {path.name}")
+
     @staticmethod
     def _wrap(layout) -> QWidget:
         widget = QWidget()
@@ -199,7 +219,12 @@ class BatchDialog(QDialog):
             return
         input_dir = Path(self._input_edit.text().strip()).expanduser()
         output_dir = Path(self._output_edit.text().strip()).expanduser()
-        if not input_dir.is_dir():
+        if self._sources:
+            missing = [p for p in self._sources if not p.is_file()]
+            if missing:
+                self._status.setText(f"有 {len(missing)} 个文件不存在。")
+                return
+        elif not input_dir.is_dir():
             self._status.setText("输入文件夹不存在。")
             return
         if not self._output_edit.text().strip():
@@ -212,8 +237,9 @@ class BatchDialog(QDialog):
             return
 
         options = BatchOptions(
-            input_dir=input_dir,
+            input_dir=None if self._sources else input_dir,
             output_dir=output_dir,
+            sources=list(self._sources),
             film_format=self._format_combo.currentData(),
             crop_target=self._mode_combo.currentData() or "card",
             dust=self._dust_check.isChecked(),
