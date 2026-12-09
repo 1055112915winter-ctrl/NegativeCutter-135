@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -62,6 +63,7 @@ class BatchDialog(QDialog):
         self.setMinimumSize(680, 560)
         self._worker: BatchWorker | None = None
         self._build_ui(default_format)
+        self._refresh_lama_ui()
         if self._sources:
             self._use_sources()
 
@@ -119,13 +121,16 @@ class BatchDialog(QDialog):
         form.addRow("", self._hairs_check)
 
         self._lines_check = QCheckBox("修复斜向 / 彩色细线")
-        installed = lama_component.is_installed()
-        self._lines_check.setChecked(installed)
-        self._lines_check.setEnabled(installed)
-        if not installed:
-            self._lines_check.setToolTip(
-                "需要先在其他 NegativeCutter Dust 中安装 LaMa 组件")
-        form.addRow("", self._lines_check)
+        self._lines_check.setChecked(lama_component.is_installed())
+        lines_row = QHBoxLayout()
+        lines_row.addWidget(self._lines_check, 1)
+        self._btn_lama_install = QPushButton("安装组件…")
+        self._btn_lama_install.clicked.connect(self._on_install_lama)
+        lines_row.addWidget(self._btn_lama_install)
+        form.addRow("", self._wrap(lines_row))
+        self._lama_hint = QLabel("")
+        self._lama_hint.setWordWrap(True)
+        form.addRow("", self._lama_hint)
 
         self._outfmt_combo = QComboBox()
         self._outfmt_combo.addItem("JPEG（质量 95）", "jpg")
@@ -169,6 +174,32 @@ class BatchDialog(QDialog):
 
         self._refresh_mode()
 
+    def _refresh_lama_ui(self) -> None:
+        installed = lama_component.is_installed()
+        self._lines_check.setEnabled(True)
+        if installed:
+            self._lines_check.setToolTip("使用 LaMa 组件修补穿过画面内容的细线")
+            self._lama_hint.setText("LaMa 组件已安装")
+        else:
+            self._lines_check.setToolTip(
+                "未安装 LaMa 组件：将使用基础细线修复，效果较弱")
+            self._lama_hint.setText(
+                "未安装 LaMa 组件；可点「安装组件…」选择下载的 ZIP")
+
+    def _on_install_lama(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择 LaMa 组件包", "", "ZIP (*.zip);;All Files (*)")
+        if not path:
+            return
+        try:
+            lama_component.install_bundle(path)
+        except Exception as exc:
+            QMessageBox.warning(self, "安装失败", str(exc))
+            return
+        self._lines_check.setChecked(True)
+        self._refresh_lama_ui()
+        self._status.setText("LaMa 组件已安装")
+
     def _use_sources(self) -> None:
         parent = self._sources[0].parent
         self._input_label.setText(f"输入文件（{len(self._sources)}）")
@@ -209,8 +240,9 @@ class BatchDialog(QDialog):
                        self._hairs_check, self._lines_check, self._outfmt_combo,
                        self._quality_spin):
             widget.setEnabled(not running)
+        self._btn_lama_install.setEnabled(not running)
         if not running:
-            self._lines_check.setEnabled(lama_component.is_installed())
+            self._refresh_lama_ui()
         self._start_btn.setEnabled(not running)
         self._close_btn.setEnabled(not running)
 
