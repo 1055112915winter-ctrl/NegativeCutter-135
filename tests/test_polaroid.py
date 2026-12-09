@@ -413,6 +413,21 @@ class BorderRotationTest(unittest.TestCase):
 
         self.assertEqual(best_border_rotation(card, photo_box, 1000, 800), 2)
 
+    def test_gradient_wide_border_beats_clean_narrow_side(self):
+        # The wide bottom border carries a gentle lighting gradient and a few
+        # dark specks along the card edge, while the right border is cleaner
+        # but narrower.  The measured bottom must still win.
+        card = np.full((1000, 800), 120, np.uint8)
+        card[:40] = 245
+        card[:, :40] = 245
+        card[:, 680:] = 245
+        card[820:] = np.linspace(238, 250, 800).astype(np.uint8)
+        card[820:, :4] = 45
+        photo_box = np.array([[40, 40], [680, 40],
+                              [680, 820], [40, 820]], float)
+
+        self.assertEqual(best_border_rotation(card, photo_box, 1000, 800), 0)
+
     def test_unmeasurable_border_falls_back_to_photo_box(self):
         card = np.full((1000, 800, 3), 120, np.uint8)
         photo_box = np.array([[50, 50], [750, 50],

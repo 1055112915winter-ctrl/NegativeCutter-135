@@ -819,7 +819,14 @@ def bottom_border_rotation(photo_box: np.ndarray,
 
 def card_border_widths(image: np.ndarray, *, white_fraction: float = 0.98,
                       max_std: float = 8.0, margin: float = 15.0) -> dict:
-    """Measured white border widths of a rectified card, per side."""
+    """Measured white border widths of a rectified card, per side.
+
+    A row/column counts as border while almost all of its pixels reach the
+    card's white level and those white pixels are evenly lit.  Pixels darker
+    than that level (dust specks, the shadowed card edge) are clamped to it
+    before the spread is measured, so a few dark pixels cannot hide a real,
+    gently gradient-lit wide border behind a high row standard deviation.
+    """
     gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     gray = gray.astype(np.float32)
     height, width = gray.shape
@@ -830,7 +837,9 @@ def card_border_widths(image: np.ndarray, *, white_fraction: float = 0.98,
         gray[:, :5].ravel(), gray[:, -5:].ravel(),
     ])
     level = float(np.median(ring))
-    white = gray >= max(0.0, level - margin)
+    white_level = max(0.0, level - margin)
+    white = gray >= white_level
+    np.maximum(gray, white_level, out=gray)
     row_fraction = white.mean(axis=1)
     row_std = gray.std(axis=1)
     col_fraction = white.mean(axis=0)
@@ -860,14 +869,28 @@ def best_border_rotation(card_image: np.ndarray, photo_box: np.ndarray,
     Bright photo content at the border can fool the photo-box measurement;
     the physical white border is the authoritative wide side.  Dim or
     textured borders that cannot be measured fall back to the old estimate.
+    When both are usable but disagree, the measured border only overrules
+    the photo box if it is wide enough to be the print's wide bottom border:
+    a lone narrow side border must not flip an upright card.
     """
     widths = card_border_widths(card_image)
     ranked = sorted(widths.items(), key=lambda item: item[1], reverse=True)
-    min_dim = max(1, min(out_h, out_w))
-    if (ranked[0][1] >= max(30.0, 0.10 * min_dim)
-            and ranked[0][1] - ranked[1][1] >= max(30.0, 0.05 * min_dim)):
-        return {"bottom": 0, "top": 2, "left": 1, "right": 3}[ranked[0][0]]
-    return bottom_border_rotation(photo_box, out_h, out_w)
+    measured = {"bottom": 0, "top": 2, "left": 1, "right": 3}[ranked[0][0]]
+    fallback = bottom_border_rotation(photo_box, out_h, out_w)
+    # Measured widths live in card-image pixels, which may be a downscaled
+    # probe of the output crop, so gate them against the image itself.
+    min_dim = max(1, min(card_image.shape[:2]))
+    if (ranked[0][1] < max(30.0, 0.02 * min_dim)
+            or ranked[0][1] - ranked[1][1] < max(20.0, 0.01 * min_dim)):
+        return fallback
+    if measured == fallback:
+        return measured
+    # A real wide border is roughly a fifth of the short side while side
+    # borders are a small fraction of it; a narrow lone winner means the
+    # wide border was not measurable, so keep the photo-box estimate.
+    if ranked[0][1] >= 0.08 * min_dim:
+        return measured
+    return fallback
 
 
 def card_border_rotation(image: np.ndarray, *, white_fraction: float = 0.98,
