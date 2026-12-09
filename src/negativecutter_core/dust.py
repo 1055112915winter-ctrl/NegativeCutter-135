@@ -193,7 +193,8 @@ def _local_mean_std(gray, window=DARK_WINDOW):
     return mean, np.sqrt(np.maximum(square - mean * mean, 0))
 
 
-def filter_textured(mask, gray, max_ring_std):
+def filter_textured(mask, gray, max_ring_std,
+                    dark_max_mean=None, dark_ring_std=None):
     """Drop components whose surrounding ring is textured.
 
     A dust speck sits on a locally calm background; water shimmer, fabric
@@ -230,7 +231,11 @@ def filter_textured(mask, gray, max_ring_std):
             - integral_sq[y + h, x] + integral_sq[y, x]
         mean = (sum_o - sum_i) / (outer - inner)
         var = (sq_o - sq_i) / (outer - inner) - mean * mean
-        if np.sqrt(max(var, 0.0)) <= max_ring_std:
+        limit = max_ring_std
+        if (dark_ring_std is not None and dark_max_mean is not None
+                and mean <= dark_max_mean):
+            limit = dark_ring_std
+        if np.sqrt(max(var, 0.0)) <= limit:
             keep[i] = True
     return keep[labels].astype(np.uint8) if keep.any() else np.zeros_like(mask)
 
@@ -239,6 +244,7 @@ def detect_spots(img, sensitivity=30, min_area=3, max_bbox=40, dilate=1,
                  protect_ring_std=6.0, dark_boost=True,
                  dark_max_mean=70.0, dark_max_std=6.0,
                  dark_threshold_scale=0.45,
+                 protect_dark_mean=None, protect_dark_ring_std=None,
                  on_progress=None, is_cancelled=None):
     """Tile-scan the whole image; return a DustResult with a merged full mask.
 
@@ -286,7 +292,10 @@ def detect_spots(img, sensitivity=30, min_area=3, max_bbox=40, dilate=1,
             if m is not None and protect_ring_std is not None:
                 if gray is None:
                     gray = cv2.cvtColor(tile8, cv2.COLOR_BGR2GRAY)
-                m = filter_textured(m, gray, protect_ring_std)
+                m = filter_textured(
+                    m, gray, protect_ring_std,
+                    dark_max_mean=protect_dark_mean,
+                    dark_ring_std=protect_dark_ring_std)
             if m is not None and m.any():
                 inner = (slice(y0 - py0, y1 - py0), slice(x0 - px0, x1 - px0))
                 full[y0:y1, x0:x1] |= m[inner]
@@ -754,8 +763,10 @@ def repair_stripes(img, mask, on_progress=None, is_cancelled=None, *,
                     else lv[None, :] * (1 - rt)[:, None] \
                     + rv[None, :] * rt[:, None]
                 if narrow_mode:
-                    band = source[ri, s0:s1]
-                    if float(np.max(np.abs(band - fill))) < max(
+                    band = img[y, x0:x1] if img.ndim == 2 \
+                        else img[y, x0:x1, :ch]
+                    if float(np.max(np.abs(
+                            band.astype(np.float64) - fill))) < max(
                             1.5 * value_scale, 0.35 * band_amplitude):
                         continue  # no line left in this row: keep content
                 if img.dtype.kind in "iu":

@@ -176,12 +176,12 @@ def _fill_mask(array, mask, helper, chunk=1024, timeout=1800):
     rows = np.flatnonzero(mask.any(axis=1))
     if rows.size == 0:
         return array, 0, 0
-    pad, side = 96, 160
+    pad, side, xstep = 96, 160, 1024
     workdir = Path(tempfile.mkdtemp(prefix="nc_lama_"))
     tasks, plans = [], []
     try:
-        for index, cs in enumerate(
-                range(int(rows[0]), int(rows[-1]) + 1, chunk)):
+        index = 0
+        for cs in range(int(rows[0]), int(rows[-1]) + 1, chunk):
             ce = min(int(rows[-1]) + 1, cs + chunk)
             block = mask[cs:ce]
             if not block.any():
@@ -190,14 +190,21 @@ def _fill_mask(array, mask, helper, chunk=1024, timeout=1800):
             px0 = max(0, int(cols[0]) - side)
             px1 = min(width, int(cols[-1]) + 1 + side)
             py0, py1 = max(0, cs - pad), min(height, ce + pad)
-            patch_path = workdir / f"patch_{index}.png"
-            mask_path = workdir / f"mask_{index}.png"
-            out_path = workdir / f"out_{index}.png"
-            cv2.imwrite(str(patch_path), array[py0:py1, px0:px1])
-            cv2.imwrite(str(mask_path), mask[py0:py1, px0:px1])
-            tasks.append({"patch": str(patch_path), "mask": str(mask_path),
-                          "out": str(out_path)})
-            plans.append((py0, py1, px0, px1, out_path))
+            for cx0 in range(px0, px1, xstep):
+                cx1 = min(px1, cx0 + xstep)
+                if not mask[cs:ce, cx0:cx1].any():
+                    continue
+                qx0 = max(0, cx0 - 64)
+                qx1 = min(width, cx1 + 64)
+                patch_path = workdir / f"patch_{index}.png"
+                mask_path = workdir / f"mask_{index}.png"
+                out_path = workdir / f"out_{index}.png"
+                cv2.imwrite(str(patch_path), array[py0:py1, qx0:qx1])
+                cv2.imwrite(str(mask_path), mask[py0:py1, qx0:qx1])
+                tasks.append({"patch": str(patch_path), "mask": str(mask_path),
+                              "out": str(out_path)})
+                plans.append((py0, py1, cx0, cx1, qx0, qx1, out_path))
+                index += 1
         if not tasks:
             return array, 0, 0
         task_path = workdir / "tasks.json"
@@ -207,23 +214,78 @@ def _fill_mask(array, mask, helper, chunk=1024, timeout=1800):
                                 timeout=timeout)
         if result.returncode != 0:
             raise RuntimeError(f"LaMa 组件失败: {result.stderr[-400:]}")
-        for py0, py1, px0, px1, out_path in plans:
+        for py0, py1, cx0, cx1, qx0, qx1, out_path in plans:
             filled = cv2.imread(str(out_path), cv2.IMREAD_COLOR)
-            if filled is None or filled.shape[:2] != (py1 - py0, px1 - px0):
+            if filled is None or filled.shape[:2] != (py1 - py0, qx1 - qx0):
                 raise RuntimeError(f"LaMa 组件输出无效: {out_path}")
             filled = filled.astype(array.dtype)
-            local = mask[py0:py1, px0:px1]
-            target = array[py0:py1, px0:px1]
+            local = mask[py0:py1, cx0:cx1]
+            target = array[py0:py1, cx0:cx1]
             band = local.astype(bool)
-            target[band] = filled[band]
-            ring = cv2.dilate(local, np.ones((5, 5), np.uint8)).astype(bool) & ~band
-            if ring.any():
-                blended = (target[ring].astype(np.uint32)
-                           + filled[ring].astype(np.uint32)) // 2
-                target[ring] = blended.astype(array.dtype)
+            patch = filled[:, cx0 - qx0:cx1 - qx0]
+            target[band] = patch[band]
         return array, len(plans), int(np.count_nonzero(mask))
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def repair_all_lines(array, *, chunk=1024, flat_range=22.0,
+                      timeout=1800, root: Path | None = None):
+    """Repair vertical and horizontal scanner lines on a finished card.
+
+    A polaroid export rotates the card so the thick border faces down; a
+    scanner line that was vertical in the scan becomes horizontal here.
+    Run the same detector on the transposed image for those lines and
+    process both orientations.  Colored full-width lines are recognised by
+    a relaxed span/strength gate; flat backgrounds use the classical fill,
+    content areas go through the optional LaMa component.
+    """
+    root = Path(root) if root else component_root()
+    installed = is_installed(root)
+    stats = {"classicalTracks": 0, "lamaChunks": 0, "maskedPixels": 0}
+    busy = np.zeros(array.shape[:2], np.uint8)
+    height, width = array.shape[:2]
+
+    def _process(image, tracks, transpose_mask=False):
+        flat, busy_tracks = split_tracks(image, tracks, flat_range)
+        for track in flat:
+            image, mask = tilted_stripes.repair_tilted_stripes(
+                image, [track],
+                band_halfwidth=max(5, int(track.width) // 2 + 5),
+                return_mask=True)
+            stats["classicalTracks"] += 1
+            stats["maskedPixels"] += int(mask.sum())
+        if busy_tracks:
+            if installed:
+                mask = line_mask(image, busy_tracks)
+                busy[:] |= mask.T if transpose_mask else mask
+            else:
+                for track in busy_tracks:
+                    image, mask = tilted_stripes.repair_tilted_stripes(
+                        image, [track],
+                        band_halfwidth=max(5, int(track.width) // 2 + 5),
+                        return_mask=True)
+                    stats["classicalTracks"] += 1
+                    stats["maskedPixels"] += int(mask.sum())
+        return image
+
+    vertical = tilted_stripes.detect_tilted_stripes(array)
+    array = _process(array, vertical)
+
+    horizontal = np.ascontiguousarray(array.transpose(1, 0, 2))
+    tracks_h = tilted_stripes.detect_tilted_stripes(
+        horizontal, min_dev=4.5, min_span_ratio=0.5,
+        min_strength=4.5, max_step_bad_ratio=0.8)
+    if tracks_h:
+        horizontal = _process(horizontal, tracks_h, transpose_mask=True)
+        array[:] = horizontal.transpose(1, 0, 2)
+
+    if installed and busy.any():
+        array, chunks, pixels = _fill_mask(
+            array, busy, helper_path(root), chunk=chunk, timeout=timeout)
+        stats["lamaChunks"] = chunks
+        stats["maskedPixels"] += pixels
+    return array, stats
 
 
 def repair_lines(array, tracks, *, chunk=1024, flat_range=22.0,

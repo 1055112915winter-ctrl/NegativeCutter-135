@@ -112,7 +112,7 @@ class BatchDialog(QDialog):
         form.addRow("", self._dust_check)
 
         self._strength_combo = QComboBox()
-        self._strength_combo.addItem("强力（两遍除尘 + 毛屑）", True)
+        self._strength_combo.addItem("强力（深度除尘 + 毛屑）", True)
         self._strength_combo.addItem("标准（一遍除尘）", False)
         form.addRow("除尘强度", self._strength_combo)
 

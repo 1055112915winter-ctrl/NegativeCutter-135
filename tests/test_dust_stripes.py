@@ -9,7 +9,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from negativecutter_core import dust, tilted_stripes
+from negativecutter_core import dust, lama_component, tilted_stripes
 
 
 def _gradient(h=1200, w=800, value=120):
@@ -390,6 +390,29 @@ class TiltedStripeGateTest(unittest.TestCase):
         outside = ~band
         self.assertTrue(np.array_equal(out[outside], clean[outside]),
                         "repair touched pixels outside the line band")
+
+
+class ScanLineOrientationTest(unittest.TestCase):
+    def test_repairs_vertical_and_horizontal_colored_lines(self):
+        h, w = 1400, 1200
+        clean = _gradient(h, w)
+        img = clean.copy()
+        img[449:452, :, 1] = np.clip(
+            img[449:452, :, 1].astype(int) + 40, 0, 255)
+        img[:, 599:602, 2] = np.clip(
+            img[:, 599:602, 2].astype(int) + 40, 0, 255)
+
+        out, stats = lama_component.repair_all_lines(
+            img, root="/tmp/negativecutter-no-component")
+
+        self.assertGreater(stats["classicalTracks"], 0)
+        horizontal = np.abs(out[449:452, 100:500].astype(int)
+                            - clean[449:452, 100:500].astype(int))
+        vertical = np.abs(out[100:400, 599:602].astype(int)
+                          - clean[100:400, 599:602].astype(int))
+        self.assertLess(int(horizontal.max()), 6)
+        self.assertLess(int(vertical.max()), 6)
+        self.assertTrue(np.array_equal(out[:400, :400], clean[:400, :400]))
 
 
 if __name__ == "__main__":

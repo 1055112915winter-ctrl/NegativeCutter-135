@@ -20,7 +20,7 @@ from PIL import Image
 
 from filmcrop.detector import analyze_image
 from filmcrop.export import crop_and_save
-from negativecutter_core import dust, hairs, lama_component, tilted_stripes
+from negativecutter_core import dust, hairs, lama_component
 from negativecutter_core.formats import format_aspect_ratio
 
 Image.MAX_IMAGE_PIXELS = None
@@ -68,7 +68,12 @@ def _sensitivity(strong: bool) -> int:
 
 def _spot_options(strong: bool):
     if strong:
-        return {"protect_ring_std": 10.0, "dark_threshold_scale": 0.30}
+        return {"protect_ring_std": 10.0,
+                "protect_dark_mean": 85.0,
+                "protect_dark_ring_std": None,
+                "dark_threshold_scale": 0.15,
+                "dark_max_std": 12.0,
+                "dark_max_mean": 90.0}
     return {}
 
 
@@ -139,14 +144,7 @@ def _repair(array, options: BatchOptions, is_cancelled) -> None:
         if hair_result.mask.any():
             hairs.repair_hairs(array, hair_result, is_cancelled=is_cancelled)
     if options.lines:
-        tracks = tilted_stripes.detect_tilted_stripes(
-            array, min_dev=4.5, min_span_ratio=0.15)
-        if tracks:
-            if lama_component.is_installed():
-                lama_component.repair_lines(
-                    array, tracks, timeout=1800)
-            else:
-                tilted_stripes.repair_tilted_stripes(array, tracks)
+        lama_component.repair_all_lines(array, timeout=1800)
 
 
 def _save(array, out_path: Path, options: BatchOptions, icc) -> None:

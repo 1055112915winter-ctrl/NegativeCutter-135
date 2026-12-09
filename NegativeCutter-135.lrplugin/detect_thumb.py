@@ -231,30 +231,14 @@ def _dust_remove_cli(args):
         lama_used = False
         if getattr(args, "lama_lines", False):
             from negativecutter_core import lama_component
-            from negativecutter_core import tilted_stripes as tilted_mod
-            tracks = tilted_mod.detect_tilted_stripes(
-                repaired,
-                min_dev=args.tilted_min_dev,
-                min_span_ratio=args.tilted_min_span_ratio,
-                max_width=args.tilted_max_width,
-                max_step=args.tilted_max_step,
-                min_strength=args.tilted_min_strength,
-                step_level=args.tilted_step_level,
-                max_step_bad_ratio=args.tilted_max_step_bad_ratio,
-            )
-            if tracks:
-                if lama_component.is_installed():
-                    repaired, stats = lama_component.repair_lines(
-                        repaired, tracks, chunk=args.lama_chunk)
-                    lama_chunks = stats["lamaChunks"]
-                    lama_used = True
-                    tilted_pixels = stats["maskedPixels"]
-                else:
-                    repaired, tilted_mask = tilted_mod.repair_tilted_stripes(
-                        repaired, tracks, return_mask=True)
-                    tilted_pixels = int(tilted_mask.sum())
-                    del tilted_mask
-                tilted_bands = len(tracks)
+
+            repaired, stats = lama_component.repair_all_lines(
+                repaired, chunk=args.lama_chunk)
+            tilted_bands = stats["classicalTracks"] + (
+                1 if stats["lamaChunks"] else 0)
+            tilted_pixels = stats["maskedPixels"]
+            lama_chunks = stats["lamaChunks"]
+            lama_used = lama_chunks > 0
         if getattr(args, "tilted_stripes", False) and not lama_used:
             from negativecutter_core import tilted_stripes as tilted_mod
             tracks = tilted_mod.detect_tilted_stripes(
