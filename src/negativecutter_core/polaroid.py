@@ -276,6 +276,44 @@ def _constrain_photo_box(x0: float, x1: float, y0: float, y1: float,
     return float(x0), float(x1), float(y0), float(y1)
 
 
+def _fill_missing_photo_boxes(cards: list["PolaroidCard"]) -> None:
+    """Infer a missing photo box from the other cards' relative geometry.
+
+    A very bright photo can hide its top edge from the row profile, leaving
+    one card without a photo rectangle.  The border proportions are a
+    property of the film format, so the median relative rectangle of the
+    other cards on the same scan maps cleanly back through this card's
+    corners.
+    """
+    known = [c for c in cards if c.photo_corners is not None]
+    if not known:
+        return
+    unit = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float32)
+    relatives = []
+    for card in known:
+        matrix = cv2.getPerspectiveTransform(
+            _order_corners(card.corners).astype(np.float32), unit)
+        pts = cv2.perspectiveTransform(
+            _order_corners(card.photo_corners).reshape(1, -1, 2).astype(np.float32),
+            matrix).reshape(-1, 2)
+        relatives.append((pts[:, 0].min(), pts[:, 1].min(),
+                          pts[:, 0].max(), pts[:, 1].max()))
+    u0, v0, u1, v1 = np.median(np.array(relatives), axis=0)
+    for card in cards:
+        if card.photo_corners is not None:
+            continue
+        tl, tr, br, bl = _order_corners(card.corners).astype(np.float64)
+
+        def bilerp(fx: float, fy: float) -> np.ndarray:
+            top = tl + (tr - tl) * fx
+            bot = bl + (br - bl) * fx
+            return top + (bot - top) * fy
+
+        card.photo_corners = np.array([
+            bilerp(u0, v0), bilerp(u1, v0), bilerp(u1, v1), bilerp(u0, v1),
+        ])
+
+
 def _detect_photo_region(gray: np.ndarray, quad: np.ndarray,
                          model: tuple[str, float, float] | None = None,
                          frame_h: int = 430) -> np.ndarray | None:
@@ -702,6 +740,7 @@ def detect_polaroid_cards(arr: np.ndarray, *, max_dim: int = 3000,
             area=quad_area,
             confidence=confidence,
         ))
+    _fill_missing_photo_boxes(cards)
     # Stable reading order: top-to-bottom, left-to-right by centroid.
     cards.sort(key=lambda c: (c.corners[:, 1].mean() // (h0 / 8),
                               c.corners[:, 0].mean()))

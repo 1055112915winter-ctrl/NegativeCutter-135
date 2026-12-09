@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import sys
 import unittest
+from pathlib import Path
 
 import numpy as np
 import cv2
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
 from negativecutter_core.polaroid import (
     PolaroidCard,
+    _fill_missing_photo_boxes,
     bottom_border_rotation,
     detect_polaroid_cards,
     rectify_card,
@@ -373,6 +379,27 @@ class BottomBorderOrientationTest(unittest.TestCase):
     def test_uniform_border_is_not_rotated(self):
         box = [[20, 20], [380, 20], [380, 280], [20, 280]]
         self.assertEqual(bottom_border_rotation(np.array(box, float), 300, 400), 0)
+
+
+class PhotoBoxFallbackTest(unittest.TestCase):
+    def test_missing_photo_box_is_inferred_from_siblings(self):
+        def make(x, with_photo):
+            corners = np.array([[x, 0], [x + 100, 0],
+                                [x + 100, 200], [x, 200]], float)
+            photo = None
+            if with_photo:
+                photo = np.array([[x + 10, 5], [x + 90, 5],
+                                  [x + 90, 160], [x + 10, 160]], float)
+            return PolaroidCard(corners=corners, photo_corners=photo,
+                                angle_deg=0.0, area=20000.0, confidence=1.0)
+
+        cards = [make(0, True), make(200, True), make(400, False)]
+        _fill_missing_photo_boxes(cards)
+
+        self.assertIsNotNone(cards[2].photo_corners)
+        np.testing.assert_allclose(
+            cards[2].photo_corners,
+            [[410, 5], [490, 5], [490, 160], [410, 160]], atol=1.0)
 
 
 if __name__ == "__main__":
