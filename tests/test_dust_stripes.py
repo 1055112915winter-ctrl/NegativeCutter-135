@@ -262,6 +262,18 @@ def _tilted(img, slope, intercept, channel, delta, width=3, y0=0, y1=None):
     return img
 
 
+def _flatline(img, slope, intercept, channel, delta, width=2):
+    """Add a near-horizontal constant-colour line: y = slope * x + intercept."""
+    height, w = img.shape[:2]
+    half = width // 2
+    for x in range(w):
+        y = int(round(slope * x + intercept))
+        y0, y1 = max(0, y - half), min(height, y + half + 1)
+        region = img[y0:y1, x, channel].astype(int) + delta
+        img[y0:y1, x, channel] = np.clip(region, 0, 255)
+    return img
+
+
 class TiltedStripeTest(unittest.TestCase):
     def test_detects_tilted_green_and_red_lines(self):
         img = _gradient(1200, 1600)
@@ -413,6 +425,61 @@ class ScanLineOrientationTest(unittest.TestCase):
         self.assertLess(int(horizontal.max()), 6)
         self.assertLess(int(vertical.max()), 6)
         self.assertTrue(np.array_equal(out[:400, :400], clean[:400, :400]))
+
+    def test_repairs_horizontal_line_tilted_two_and_a_half_degrees(self):
+        # A polaroid export turns a drifting scan line horizontal; at 2.4
+        # degrees a 256-row segment averages it away.
+        h, w = 1600, 2400
+        clean = _gradient(h, w)
+        img = clean.copy()
+        _flatline(img, 0.041, 700, 2, 22, width=2)
+
+        out, stats = lama_component.repair_all_lines(
+            img, root="/tmp/negativecutter-no-component")
+
+        self.assertGreater(stats["classicalTracks"], 0)
+        band = np.zeros((h, w), bool)
+        for x in range(200, w - 200, 40):
+            y = int(round(0.041 * x + 700))
+            band[y - 3:y + 4, x:x + 4] = True
+        delta = np.abs(out[band].astype(int) - clean[band].astype(int))
+        self.assertLess(float(delta.max()), 6, "angled line not repaired")
+        outside = np.zeros((h, w), bool)
+        outside[:, :] = True
+        for x in range(0, w, 8):
+            y = int(round(0.041 * x + 700))
+            outside[max(0, y - 40):y + 41, x:x + 8] = False
+        self.assertTrue(np.array_equal(out[outside], clean[outside]),
+                        "repair touched pixels far from the line")
+
+    def test_smooth_colour_haze_is_not_a_line(self):
+        # A wide colour cast is not a 1-2px line: after the local-median
+        # baseline its edge looks like a spike, so the detector must also
+        # require the raw profile to be back to background a few px away.
+        h, w = 1200, 1600
+        img = _gradient(h, w).astype(np.int16)
+        d = np.abs(np.arange(w, dtype=np.float64) - 800)
+        shape = np.clip((45.0 - d) / 40.0, 0, 1)
+        shape[d <= 5] = 1.0
+        shape *= 1.0 + 0.03 * np.sin(np.arange(w) / 9.0)
+        img[:, :, 2] = np.clip(
+            img[:, :, 2] + (44.0 * shape)[None, :].astype(np.int16), 0, 255)
+        haze = img.astype(np.uint8)
+
+        tracks = tilted_stripes.detect_tilted_stripes(
+            haze, min_dev=4.5, min_span=600, min_strength=4.5,
+            max_step_bad_ratio=0.8, max_slope=0.06, seg_rows=128)
+
+        self.assertFalse(any(abs(t.intercept + t.slope * 600 - 800) < 25
+                             for t in tracks), tracks)
+
+        line = _gradient(h, w)
+        _tilted(line, 0.0, 800, 2, 20, width=2)
+        tracks = tilted_stripes.detect_tilted_stripes(
+            line, min_dev=4.5, min_span=600, min_strength=4.5,
+            max_step_bad_ratio=0.8, max_slope=0.06, seg_rows=128)
+        self.assertTrue(any(abs(t.intercept + t.slope * 600 - 800) < 8
+                            for t in tracks), tracks)
 
 
 if __name__ == "__main__":
