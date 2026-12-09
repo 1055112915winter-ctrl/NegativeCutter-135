@@ -864,8 +864,8 @@ def best_border_rotation(card_image: np.ndarray, photo_box: np.ndarray,
     widths = card_border_widths(card_image)
     ranked = sorted(widths.items(), key=lambda item: item[1], reverse=True)
     min_dim = max(1, min(out_h, out_w))
-    if (ranked[0][1] >= max(30.0, 0.02 * min_dim)
-            and ranked[0][1] - ranked[1][1] >= max(20.0, 0.01 * min_dim)):
+    if (ranked[0][1] >= max(30.0, 0.10 * min_dim)
+            and ranked[0][1] - ranked[1][1] >= max(30.0, 0.05 * min_dim)):
         return {"bottom": 0, "top": 2, "left": 1, "right": 3}[ranked[0][0]]
     return bottom_border_rotation(photo_box, out_h, out_w)
 
