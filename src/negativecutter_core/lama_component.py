@@ -123,6 +123,10 @@ _STEEP_MIN_STRENGTH = 15.0
 _STEEP_NARROW_WIDTH = 10
 _STEEP_MAX_WIDTH = 13
 _STEEP_WIDE_MIN_STRENGTH = 20.0
+# The LaMa component fills in fixed row blocks, so a wide line can survive at
+# a block seam.  The classical narrow band interpolates along the trajectory
+# row by row and is not affected, so wide steep tracks always take it.
+_STEEP_CLASSICAL_WIDTH = 11
 
 
 def _steep_vertical_tracks(array):
@@ -204,6 +208,27 @@ def split_tracks(array, tracks, flat_range=22.0):
     return flat, busy
 
 
+def _repair_classically(image, tracks, stats):
+    """Fill each track with the classical narrow band and count the pixels."""
+    for track in tracks:
+        image, mask = tilted_stripes.repair_tilted_stripes(
+            image, [track],
+            band_halfwidth=max(5, int(track.width) // 2 + 5),
+            return_mask=True)
+        stats["classicalTracks"] += 1
+        stats["maskedPixels"] += int(mask.sum())
+    return image
+
+
+def _duplicates(track, others, width):
+    """True when another pass already tracked this same line."""
+    return any(
+        abs(track.slope - other.slope) < 0.0025
+        and abs(track.intercept - other.intercept) < max(12.0, 0.004 * width)
+        and not (track.y1 < other.y0 or other.y1 < track.y0)
+        for other in others)
+
+
 def _fill_mask(array, mask, helper, chunk=1024, timeout=1800):
     height, width = mask.shape
     rows = np.flatnonzero(mask.any(axis=1))
@@ -275,8 +300,11 @@ def repair_all_lines(array, *, chunk=1024, flat_range=22.0,
     pass covers near-vertical lines at 1.7-3.4 degrees on the upright card,
     which both of those passes reject; it accepts long, strong, narrow tracks
     and needs stronger evidence from a wide (11-13 px) one so busy content is
-    not mistaken for a line.  Flat backgrounds use the classical fill,
-    content areas go through the optional LaMa component.
+    not mistaken for a line.  A line both passes tracked is repaired once,
+    by the steep pass.  Flat backgrounds use the classical fill, content
+    areas go through the optional LaMa component; a wide (11 px and up)
+    steep track always takes the classical narrow band, which follows the
+    trajectory row by row instead of leaving a residue at a LaMa block seam.
     """
     root = Path(root) if root else component_root()
     installed = is_installed(root)
@@ -286,30 +314,24 @@ def repair_all_lines(array, *, chunk=1024, flat_range=22.0,
 
     def _process(image, tracks, transpose_mask=False):
         flat, busy_tracks = split_tracks(image, tracks, flat_range)
-        for track in flat:
-            image, mask = tilted_stripes.repair_tilted_stripes(
-                image, [track],
-                band_halfwidth=max(5, int(track.width) // 2 + 5),
-                return_mask=True)
-            stats["classicalTracks"] += 1
-            stats["maskedPixels"] += int(mask.sum())
+        image = _repair_classically(image, flat, stats)
         if busy_tracks:
             if installed:
                 mask = line_mask(image, busy_tracks)
                 busy[:] |= mask.T if transpose_mask else mask
             else:
-                for track in busy_tracks:
-                    image, mask = tilted_stripes.repair_tilted_stripes(
-                        image, [track],
-                        band_halfwidth=max(5, int(track.width) // 2 + 5),
-                        return_mask=True)
-                    stats["classicalTracks"] += 1
-                    stats["maskedPixels"] += int(mask.sum())
+                image = _repair_classically(image, busy_tracks, stats)
         return image
 
     vertical = tilted_stripes.detect_tilted_stripes(array)
     steep = _steep_vertical_tracks(array)
-    array = _process(array, vertical + steep)
+    if steep:
+        vertical = [t for t in vertical if not _duplicates(t, steep, width)]
+    array = _repair_classically(
+        array, [t for t in steep if int(t.width) >= _STEEP_CLASSICAL_WIDTH],
+        stats)
+    narrow = [t for t in steep if int(t.width) < _STEEP_CLASSICAL_WIDTH]
+    array = _process(array, vertical + narrow)
 
     horizontal = np.ascontiguousarray(array.transpose(1, 0, 2))
     tracks_h = tilted_stripes.detect_tilted_stripes(

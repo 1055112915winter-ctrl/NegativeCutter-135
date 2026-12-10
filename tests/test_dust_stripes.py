@@ -1,6 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -286,6 +287,55 @@ def _soft_band(img, slope, intercept, channel, amplitude, sigma, y0, y1):
     return img
 
 
+def _box_band(img, slope, intercept, channel, delta, half, y0, y1, edge=2.0):
+    """Add a flat-topped band of ``2 * half`` px, with ``edge`` px shoulders."""
+    ys = np.arange(y0, y1)
+    xc = slope * ys + intercept
+    d = np.abs(np.arange(img.shape[1], dtype=np.float32)[:, None] - xc[None, :])
+    profile = np.clip((half + edge - d) / edge, 0.0, 1.0) * delta
+    region = img[y0:y1].astype(np.float32)
+    region[:, :, channel] += profile.T
+    img[y0:y1] = np.clip(region, 0, 255).astype(np.uint8)
+    return img
+
+
+def _dark_grain(h=1600, w=2400, value=55, sigma=7.0, seed=11):
+    """Dark, grainy photo background: busy for ``split_tracks``."""
+    rng = np.random.default_rng(seed)
+    y = np.linspace(0, 18, h, dtype=np.float32)[:, None]
+    x = np.linspace(0, 12, w, dtype=np.float32)[None, :]
+    base = value + y + x
+    img = np.dstack([base, base - 6, base + 6])
+    img = img + rng.normal(0, sigma, img.shape)
+    return np.clip(img, 0, 255).astype(np.uint8)
+
+
+def _line_residual(img, track, step=40, window=20, reach=400):
+    """Median red excess of the line core over the row's local background.
+
+    Both sides are windowed so grain does not pass for a residue: a repaired
+    line sits at the background level, a surviving one stays tens of levels
+    above it.
+    """
+    bgr8, _ = dust.to_bgr8(img)
+    excess = (bgr8[:, :, 2].astype(np.float32)
+              - 0.5 * (bgr8[:, :, 0].astype(np.float32)
+                       + bgr8[:, :, 1].astype(np.float32)))
+    half = max(2, int(track.width) // 2)
+    residual = []
+    for y in range(max(0, track.y0), min(img.shape[0], track.y1), step):
+        xc = int(round(track.slope * y + track.intercept))
+        if xc - reach < 0 or xc + reach >= img.shape[1]:
+            continue
+        y0, y1 = max(0, y - window), min(img.shape[0], y + window)
+        core = float(excess[y0:y1, xc - half:xc + half + 1].mean())
+        bg = float(np.median(np.concatenate((
+            excess[y0:y1, xc - reach:xc - 120].ravel(),
+            excess[y0:y1, xc + 120:xc + reach].ravel()))))
+        residual.append(abs(core - bg))
+    return float(np.median(residual)) if residual else float("inf")
+
+
 class TiltedStripeTest(unittest.TestCase):
     def test_detects_tilted_green_and_red_lines(self):
         img = _gradient(1200, 1600)
@@ -514,6 +564,58 @@ class ScanLineOrientationTest(unittest.TestCase):
             outside[max(0, y - 40):y + 41, max(0, x - 40):x + 41] = False
         self.assertTrue(np.array_equal(out[outside], clean[outside]),
                         "repair touched pixels far from the line")
+
+    def test_wide_steep_line_on_dark_grain_skips_lama(self):
+        # A wide (11 px) steep scanner line on a dark, grainy photo is a busy
+        # background, so the LaMa component used to fill it in 1024-row blocks
+        # and left a residue at a block seam.  It now takes the classical
+        # narrow band, which follows the trajectory row by row.
+        h, w = 1600, 2400
+        clean = _dark_grain(h, w)
+        img = _box_band(clean.copy(), 0.041, 700, 2, 34.0, 5, 200, 1320)
+
+        tracks = lama_component._steep_vertical_tracks(img)
+        self.assertEqual(len(tracks), 1, tracks)
+        track = tracks[0]
+        self.assertGreaterEqual(track.width, 11)
+        self.assertGreaterEqual(track.strength, 20.0)
+        self.assertGreater(_line_residual(img, track), 20.0,
+                           "test line is not strong enough to prove a repair")
+
+        def untouched_fill(array, mask, helper, **kwargs):
+            return array, 1, int(np.count_nonzero(mask))
+
+        with mock.patch.object(lama_component, "is_installed",
+                               return_value=True), \
+                mock.patch.object(lama_component, "_fill_mask",
+                                  side_effect=untouched_fill):
+            out, stats = lama_component.repair_all_lines(img.copy())
+
+        self.assertEqual(stats["lamaChunks"], 0, "wide steep line went to LaMa")
+        self.assertGreaterEqual(stats["classicalTracks"], 1)
+        self.assertLessEqual(_line_residual(out, track), 3.0,
+                             "line residue left on a dark background")
+        outside = np.ones((h, w), bool)
+        for y in range(0, h, 8):
+            x = int(round(0.041 * y + 700))
+            outside[max(0, y - 40):y + 41, max(0, x - 40):x + 41] = False
+        self.assertTrue(np.array_equal(out[outside], img[outside]),
+                        "repair touched pixels far from the line")
+
+        # A 12 px low-contrast band is still detected but not repaired: the
+        # wide gate needs strength >= 20, which only a real line clears.
+        dark = _dark_grain(h, w, sigma=0.0)
+        band = _soft_band(dark, 0.041, 700, 0, 24.0, 5.0, 200, 1320)
+        detected = tilted_stripes.detect_tilted_stripes(
+            band, min_dev=4.5, min_span_ratio=0.5, min_strength=15.0,
+            max_step_bad_ratio=0.8, max_slope=0.06, seg_rows=128)
+        self.assertTrue(any(t.width >= 11 and t.strength < 20.0
+                            for t in detected), detected)
+        before = band.copy()
+        out, _stats = lama_component.repair_all_lines(
+            band, root="/tmp/negativecutter-no-component")
+        self.assertTrue(np.array_equal(out, before),
+                        "12 px low-contrast band was repaired")
 
     def test_wide_low_contrast_colour_band_is_not_a_steep_line(self):
         # Water ripples and colour casts are wide and faint; a wide track
