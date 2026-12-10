@@ -274,6 +274,18 @@ def _flatline(img, slope, intercept, channel, delta, width=2):
     return img
 
 
+def _soft_band(img, slope, intercept, channel, amplitude, sigma, y0, y1):
+    """Add a smooth Gaussian band around x = slope * y + intercept."""
+    ys = np.arange(y0, y1)
+    xc = slope * ys + intercept
+    d = np.arange(img.shape[1], dtype=np.float32)[:, None] - xc[None, :]
+    profile = amplitude * np.exp(-0.5 * (d / sigma) ** 2)
+    region = img[y0:y1].astype(np.float32)
+    region[:, :, channel] += profile.T
+    img[y0:y1] = np.clip(region, 0, 255).astype(np.uint8)
+    return img
+
+
 class TiltedStripeTest(unittest.TestCase):
     def test_detects_tilted_green_and_red_lines(self):
         img = _gradient(1200, 1600)
@@ -478,15 +490,51 @@ class ScanLineOrientationTest(unittest.TestCase):
         self.assertTrue(np.array_equal(out[outside], clean[outside]),
                         "repair touched pixels far from the line")
 
-    def test_wide_low_contrast_colour_band_is_not_a_steep_line(self):
-        # Water ripples and colour casts are wide and faint; the steep pass
-        # must stay away from them even though they run at a similar angle.
+    def test_repairs_wide_steep_line_with_strong_evidence(self):
+        # A blurred scanner line measures 11-13 px wide; with clearly strong
+        # colour evidence it is repaired like the narrow ones.
         h, w = 1600, 2400
-        for width, delta in ((29, 13), (3, 11)):
-            with self.subTest(width=width, delta=delta):
+        clean = _gradient(h, w)
+        img = clean.copy()
+        _soft_band(img, 0.041, 700, 2, 32.0, 5.0, 200, 1320)
+
+        out, stats = lama_component.repair_all_lines(
+            img, root="/tmp/negativecutter-no-component")
+
+        self.assertGreater(stats["classicalTracks"], 0)
+        band = np.zeros((h, w), bool)
+        for y in range(210, 1310, 10):
+            x = int(round(0.041 * y + 700))
+            band[y, x - 6:x + 7] = True
+        delta = np.abs(out[band].astype(int) - clean[band].astype(int))
+        self.assertLess(float(delta.max()), 6, "wide steep line not repaired")
+        outside = np.ones((h, w), bool)
+        for y in range(0, h, 8):
+            x = int(round(0.041 * y + 700))
+            outside[max(0, y - 40):y + 41, max(0, x - 40):x + 41] = False
+        self.assertTrue(np.array_equal(out[outside], clean[outside]),
+                        "repair touched pixels far from the line")
+
+    def test_wide_low_contrast_colour_band_is_not_a_steep_line(self):
+        # Water ripples and colour casts are wide and faint; a wide track
+        # needs clearly stronger evidence than a 1-2 px line, so these must
+        # stay untouched even though the detector does see them.
+        h, w = 1600, 2400
+        cases = (
+            {"width": 29, "delta": 13},        # hard wide band
+            {"width": 3, "delta": 11},         # faint thin band
+            {"sigma": 5.0, "amplitude": 20},   # 12 px wide, strength ~16
+            {"sigma": 5.0, "amplitude": 24},   # 12 px wide, strength ~19
+        )
+        for case in cases:
+            with self.subTest(**case):
                 img = _gradient(h, w)
-                _tilted(img, 0.041, 700, 0, delta, width=width,
-                        y0=200, y1=1320)
+                if "sigma" in case:
+                    _soft_band(img, 0.041, 700, 0, case["amplitude"],
+                               case["sigma"], 200, 1320)
+                else:
+                    _tilted(img, 0.041, 700, 0, case["delta"],
+                            width=case["width"], y0=200, y1=1320)
                 before = img.copy()
 
                 out, _stats = lama_component.repair_all_lines(
@@ -494,6 +542,12 @@ class ScanLineOrientationTest(unittest.TestCase):
 
                 self.assertTrue(np.array_equal(out, before),
                                 "faint wide band was repaired")
+                if "sigma" in case:
+                    tracks = tilted_stripes.detect_tilted_stripes(
+                        before, min_dev=4.5, min_span_ratio=0.5,
+                        min_strength=15.0, max_step_bad_ratio=0.8,
+                        max_slope=0.06, seg_rows=128)
+                    self.assertTrue(any(t.width >= 11 for t in tracks), tracks)
 
     def test_smooth_colour_haze_is_not_a_line(self):
         # A wide colour cast is not a 1-2px line: after the local-median
