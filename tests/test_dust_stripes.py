@@ -452,6 +452,49 @@ class ScanLineOrientationTest(unittest.TestCase):
         self.assertTrue(np.array_equal(out[outside], clean[outside]),
                         "repair touched pixels far from the line")
 
+    def test_repairs_steep_near_vertical_line(self):
+        # An upright polaroid can keep the scanner line at 2.4 degrees: too
+        # steep for the strict vertical pass, too vertical for the transposed
+        # horizontal one.  It is still a strong, narrow, long track.
+        h, w = 1600, 2400
+        clean = _gradient(h, w)
+        img = clean.copy()
+        _tilted(img, 0.041, 700, 2, 20, width=5, y0=200, y1=1320)
+
+        out, stats = lama_component.repair_all_lines(
+            img, root="/tmp/negativecutter-no-component")
+
+        self.assertGreater(stats["classicalTracks"], 0)
+        band = np.zeros((h, w), bool)
+        for y in range(210, 1310, 20):
+            x = int(round(0.041 * y + 700))
+            band[y:y + 2, x - 3:x + 4] = True
+        delta = np.abs(out[band].astype(int) - clean[band].astype(int))
+        self.assertLess(float(delta.max()), 6, "steep line not repaired")
+        outside = np.ones((h, w), bool)
+        for y in range(0, h, 8):
+            x = int(round(0.041 * y + 700))
+            outside[max(0, y - 40):y + 41, max(0, x - 40):x + 41] = False
+        self.assertTrue(np.array_equal(out[outside], clean[outside]),
+                        "repair touched pixels far from the line")
+
+    def test_wide_low_contrast_colour_band_is_not_a_steep_line(self):
+        # Water ripples and colour casts are wide and faint; the steep pass
+        # must stay away from them even though they run at a similar angle.
+        h, w = 1600, 2400
+        for width, delta in ((29, 13), (3, 11)):
+            with self.subTest(width=width, delta=delta):
+                img = _gradient(h, w)
+                _tilted(img, 0.041, 700, 0, delta, width=width,
+                        y0=200, y1=1320)
+                before = img.copy()
+
+                out, _stats = lama_component.repair_all_lines(
+                    img, root="/tmp/negativecutter-no-component")
+
+                self.assertTrue(np.array_equal(out, before),
+                                "faint wide band was repaired")
+
     def test_smooth_colour_haze_is_not_a_line(self):
         # A wide colour cast is not a 1-2px line: after the local-median
         # baseline its edge looks like a spike, so the detector must also
