@@ -111,6 +111,39 @@ def install_bundle(zip_path: str | Path, root: Path | None = None) -> Path:
 _LINE_CHANNELS = {"green": (1, (0, 2)), "red": (2, (0, 1)),
                   "blue": (0, (1, 2))}
 
+# A near-vertical scanner line on an upright polaroid sits at 2-3 degrees:
+# past the strict vertical gate and far from horizontal.  Only a long, strong,
+# narrow track is repaired this way, because at that angle busy content
+# (water streaks, fabric, foliage) produces the same shape.  A blurred line
+# measures 11-13 px wide, so wide tracks are accepted only with clearly
+# stronger evidence than the 1-2 px ones.
+_STEEP_MIN_SLOPE = 0.03
+_STEEP_MAX_SLOPE = 0.06
+_STEEP_MIN_STRENGTH = 15.0
+_STEEP_NARROW_WIDTH = 10
+_STEEP_MAX_WIDTH = 13
+_STEEP_WIDE_MIN_STRENGTH = 20.0
+
+
+def _steep_vertical_tracks(array):
+    """Track near-vertical lines that the strict vertical pass rejects."""
+    tracks = tilted_stripes.detect_tilted_stripes(
+        array, min_dev=4.5, min_span_ratio=0.5,
+        min_strength=_STEEP_MIN_STRENGTH, max_step_bad_ratio=0.8,
+        max_slope=_STEEP_MAX_SLOPE, seg_rows=128)
+    found = []
+    for track in tracks:
+        if not _STEEP_MIN_SLOPE < abs(track.slope) < _STEEP_MAX_SLOPE:
+            continue
+        width = int(track.width)
+        if width > _STEEP_MAX_WIDTH:
+            continue
+        if width > _STEEP_NARROW_WIDTH \
+                and track.strength < _STEEP_WIDE_MIN_STRENGTH:
+            continue
+        found.append(track)
+    return found
+
 
 def line_mask(array, tracks):
     """Mask only pixels that carry a detected line's colour.
@@ -238,9 +271,12 @@ def repair_all_lines(array, *, chunk=1024, flat_range=22.0,
     Run the same detector on the transposed image for those lines and
     process both orientations.  Colored full-width lines are recognised by
     a relaxed span/strength gate that also accepts a few degrees of tilt,
-    with shorter row segments so such a line stays a narrow peak; flat
-    backgrounds use the classical fill, content areas go through the
-    optional LaMa component.
+    with shorter row segments so such a line stays a narrow peak.  A third
+    pass covers near-vertical lines at 1.7-3.4 degrees on the upright card,
+    which both of those passes reject; it accepts long, strong, narrow tracks
+    and needs stronger evidence from a wide (11-13 px) one so busy content is
+    not mistaken for a line.  Flat backgrounds use the classical fill,
+    content areas go through the optional LaMa component.
     """
     root = Path(root) if root else component_root()
     installed = is_installed(root)
@@ -272,7 +308,8 @@ def repair_all_lines(array, *, chunk=1024, flat_range=22.0,
         return image
 
     vertical = tilted_stripes.detect_tilted_stripes(array)
-    array = _process(array, vertical)
+    steep = _steep_vertical_tracks(array)
+    array = _process(array, vertical + steep)
 
     horizontal = np.ascontiguousarray(array.transpose(1, 0, 2))
     tracks_h = tilted_stripes.detect_tilted_stripes(
