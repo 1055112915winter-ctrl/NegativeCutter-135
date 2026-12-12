@@ -4,7 +4,7 @@ Dark canvas, metallic frame overlays, zoom + pan + drag.
 """
 
 from PyQt6.QtCore import Qt, QRectF
-from PyQt6.QtGui import QImage, QPixmap, QPen, QColor, QBrush
+from PyQt6.QtGui import QImage, QPixmap, QColor
 from PyQt6.QtWidgets import (
     QGraphicsView,
     QGraphicsScene,
@@ -19,7 +19,7 @@ import numpy as np
 from PIL import Image
 
 from filmcrop.gui.frame_item import DraggableFrameItem
-from filmcrop.gui.theme import CANVAS_BG, BORDER_WARM, frame_color, TEXT_PRIMARY
+from filmcrop.gui.theme import CANVAS_BG, BORDER_WARM, frame_color
 
 Image.MAX_IMAGE_PIXELS = None
 

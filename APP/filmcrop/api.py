@@ -9,7 +9,7 @@ Endpoints:
 
 from pathlib import Path
 import sys
-from typing import Any, List, Optional
+from typing import Any, Optional
 
 _SRC = Path(__file__).resolve().parents[2] / "src"
 if _SRC.is_dir() and str(_SRC) not in sys.path:
@@ -266,10 +266,6 @@ if app is not None:
 
 def get_request_count() -> int:
     return _request_count
-
-
-def get_api_address(host: str = "127.0.0.1", port: int = 8765) -> str:
-    return f"http://{host}:{port}"
 
 
 def has_api() -> bool:

@@ -28,7 +28,6 @@ a = Analysis(
         # filmcrop package
         'filmcrop',
         'filmcrop.detector',
-        'filmcrop.export',
         'filmcrop.preview',
         # canonical shared detection core
         'negativecutter_core',
