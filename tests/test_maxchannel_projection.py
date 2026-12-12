@@ -14,6 +14,8 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from PIL import Image
 
 
@@ -22,7 +24,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from negativecutter_core.detector import analyze_image
+from negativecutter_core.detector import _grayscale_2d, _load_image_array, analyze_image
 
 
 FRAMES = 6
@@ -112,6 +114,104 @@ class MaxChannelProjectionTests(unittest.TestCase):
         # Red on legacy code too (the debug field does not exist yet).
         result = analyze_135(make_gray_strip())
         self.assertEqual(result.get("debug", {}).get("channelMode"), "mean")
+
+    # ----- P1-5 shape matrix (30b5374 / 7a1f06f) -----
+    #
+    # Decoders can hand the detector (H, W), (H, W, 1), (H, W, 3) or
+    # (H, W, 4) arrays in uint8 / uint16 / float32.  _grayscale_2d is the
+    # normalizer every loader funnels through; end-to-end, analyze_image
+    # must not crash on any shape/dtype a TIFF decodable by Pillow can
+    # carry, must report a channelMode, and must keep the decoded
+    # (height, width) in debug.  Shapes the normalizer rejects
+    # (e.g. (H, W, 2)) are pinned as ValueError at the unit level.
+
+    @given(
+        st.sampled_from([1, 3, 4]),
+        st.sampled_from(["uint8", "uint16", "float32"]),
+        st.sampled_from(["mean", "max"]),
+    )
+    @settings(max_examples=36, deadline=None)
+    def test_grayscale_2d_shape_matrix(self, channels, dtype_name, mode):
+        rng = np.random.default_rng(7)
+        h, w = 40, 64
+        dtype = np.dtype(dtype_name)
+        if dtype_name == "uint8":
+            arr = rng.integers(0, 256, (h, w, channels), dtype=np.uint8)
+        elif dtype_name == "uint16":
+            arr = rng.integers(0, 65536, (h, w, channels), dtype=np.uint16)
+        else:
+            arr = rng.random((h, w, channels), dtype=np.float32)
+        out = _grayscale_2d(arr, channel_mode=mode)
+        self.assertEqual(out.shape, (h, w), (dtype_name, channels, mode))
+
+    @given(st.sampled_from(["uint8", "uint16", "float32"]), st.sampled_from(["mean", "max"]))
+    @settings(max_examples=6, deadline=None)
+    def test_grayscale_2d_2d_passthrough(self, dtype_name, mode):
+        arr = np.zeros((20, 30), dtype=np.dtype(dtype_name))
+        self.assertEqual(_grayscale_2d(arr, channel_mode=mode).shape, (20, 30))
+
+    def test_grayscale_2d_rejects_two_channel(self):
+        with self.assertRaises(ValueError):
+            _grayscale_2d(np.zeros((10, 10, 2), dtype=np.uint8))
+
+    def _write_variant(self, tmp, name, gray):
+        """Write one decoded variant of the same 135 strip as TIFF."""
+        path = Path(tmp) / f"{name}.tif"
+        if name == "u8-2d":
+            Image.fromarray(gray).save(path)
+        elif name == "u8-1ch-display":
+            # Pillow has no (H,W,1) TIFF mode; the (H,W,1) array shape is
+            # covered at the _grayscale_2d unit level above.  Display-wise
+            # single-channel input reaches the detector as mode L.
+            Image.fromarray(gray).save(path)
+        elif name == "u8-rgb":
+            Image.fromarray(np.stack([gray] * 3, axis=2)).save(path)
+        elif name == "u8-rgba":
+            Image.fromarray(
+                np.dstack([gray, gray, gray, np.full_like(gray, 255)])
+            ).save(path)
+        elif name == "u16-2d":
+            Image.fromarray((gray.astype(np.uint16) * 257)).save(path)
+        elif name == "u16-rgb":
+            # 16-bit RGB TIFF via the vendored tifffile (Pillow cannot
+            # write (H,W,3) uint16).
+            sys.path.insert(0, str(ROOT / "APP"))
+            from filmcrop._vendor import tifffile
+
+            tifffile.imwrite(
+                path,
+                np.stack([gray] * 3, axis=2).astype(np.uint16) * 257,
+                photometric="rgb",
+            )
+        elif name == "f32-2d":
+            Image.fromarray((gray.astype(np.float32) / 255.0)).save(path)
+        else:  # pragma: no cover
+            raise AssertionError(name)
+        return path
+
+    @given(st.sampled_from(["u8-2d", "u8-rgb", "u8-rgba", "u16-2d", "u16-rgb", "f32-2d"]))
+    @settings(max_examples=6, deadline=None, derandomize=True)
+    def test_analyze_shape_matrix_no_crash(self, variant):
+        gray = make_gray_strip(seed=3)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write_variant(tmp, variant, gray)
+            result = analyze_image(
+                str(path),
+                expected_frames=FRAMES,
+                original_path=str(path),
+                aspect_ratio=3 / 2,
+                film_format="35mm",
+            )
+            debug = result.get("debug", {})
+            self.assertIn(debug.get("channelMode"), ("mean", "max"), variant)
+            self.assertEqual(debug.get("imageHeight"), HEIGHT, variant)
+            self.assertEqual(debug.get("imageWidth"), gray.shape[1], variant)
+            # No crash and no loader exception leaked as a Python error:
+            # detection either succeeds or reports needsReview.
+            self.assertTrue(
+                result.get("frameCount") == FRAMES or result.get("needsReview"),
+                (variant, result.get("error")),
+            )
 
 
 if __name__ == "__main__":

@@ -77,3 +77,4 @@ python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_preview_r
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_process_pipeline.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_recognition_progress.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_property_parse.lua
+python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_property_crop.lua
