@@ -40,6 +40,8 @@ for pattern in \
   test_orientation_contract.py \
   test_package_app.py \
   test_polaroid.py \
+  test_property_hairs.py \
+  test_property_polaroid_parity.py \
   test_refine_boundary_pairs.py \
   test_rotation_safety.py \
   test_routing_signal_features.py \
