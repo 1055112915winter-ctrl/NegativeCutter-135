@@ -56,7 +56,15 @@ def _grayscale_2d(arr: np.ndarray, channel_mode: str = "mean") -> np.ndarray:
         if arr.shape[2] == 1:
             return arr[:, :, 0]
         if arr.shape[2] >= 3:
-            rgb = arr[:, :, :3].astype(np.float32)
+            rgb = arr[:, :, :3]
+            if arr.dtype == np.uint8:
+                if channel_mode == "max":
+                    return rgb.max(axis=2)
+                # Integer mean truncated toward zero matches the legacy
+                # float32 mean-then-truncate exactly on uint8 input, and
+                # avoids a full float32 copy of the scan.
+                return (rgb.astype(np.uint16).sum(axis=2) // 3).astype(np.uint8)
+            rgb = rgb.astype(np.float32)
             if channel_mode == "max":
                 return rgb.max(axis=2)
             return rgb.mean(axis=2)
@@ -79,6 +87,11 @@ def _stretch_uint8(
         max_val = float(np.max(arr)) if arr.size else 0.0
         if max_val <= 0:
             arr = np.zeros(arr.shape, dtype=np.uint8)
+        elif max_val == 255.0 and np.issubdtype(arr.dtype, np.floating):
+            # Identity at the 8-bit ceiling: the float round-trip
+            # ``v / 255 * 255`` is exact for uint8-valued floats, so the
+            # conversion below would be a no-op copy of the whole scan.
+            arr = arr.astype(np.uint8)
         else:
             arr = ((arr.astype(np.float32) / max_val) * 255.0).astype(np.uint8)
 
@@ -90,12 +103,15 @@ def _stretch_uint8(
             # Require non-trivial dynamic range (>1/255) before stretching, so
             # a near-uniform image is left untouched rather than amplifying
             # numerical noise.
-            if p_hi - p_lo > 1.0:
-                arr = np.clip(
-                    (arr.astype(np.float32) - p_lo) * (255.0 / (p_hi - p_lo)),
+            if p_hi - p_lo > 1.0 and not (p_lo == 0.0 and p_hi == 255.0):
+                # The stretch is a per-value map, so a 256-entry LUT gives
+                # bit-identical output without a full float32 scan copy.
+                lut = np.clip(
+                    (np.arange(256, dtype=np.float32) - p_lo) * (255.0 / (p_hi - p_lo)),
                     0.0,
                     255.0,
                 ).astype(np.uint8)
+                arr = lut[arr]
 
     return arr
 
@@ -296,6 +312,62 @@ def _load_pillow_image_array(
 
     return _stretch_uint8(arr, contrast_enhance, channel_mode=channel_mode,
                           suppress_bright_bands=suppress_bright_bands)
+
+
+def _load_pillow_image_arrays_both(
+    path: str,
+    contrast_enhance: bool = True,
+    suppress_bright_bands: bool = False,
+):
+    """Decode a colour image once and return (mean_arr, max_arr).
+
+    The 135 candidate flow needs both the luma-mean and the max(R,G,B)
+    reductions stretched independently (each with its own leak mask and
+    percentiles).  Decoding the file twice — once per candidate — was the
+    dominant cost on large colour scans; a single ``Image.open`` plus the
+    two conversions it already performed produces bit-identical arrays.
+    Returns ((arr, loader), (arr, loader)) mirroring ``_load_image_array``;
+    the loader tag is "pillow" for both, as before.
+    """
+    with Image.open(path) as img:
+        if img.mode in ("I;16", "I;16B", "I;16N", "I"):
+            arr = np.array(img)
+            mean_arr = _stretch_uint8(arr, contrast_enhance, channel_mode="mean",
+                                      suppress_bright_bands=suppress_bright_bands)
+            return (mean_arr, "pillow"), (mean_arr, "pillow")
+        if img.mode == "L":
+            arr = np.array(img)
+            mean_arr = _stretch_uint8(arr, contrast_enhance, channel_mode="mean",
+                                      suppress_bright_bands=suppress_bright_bands)
+            return (mean_arr, "pillow"), (mean_arr, "pillow")
+        luma = np.array(img.convert("L"))
+        rgb = np.array(img.convert("RGB"))
+
+    mean_arr = _stretch_uint8(luma, contrast_enhance, channel_mode="mean",
+                              suppress_bright_bands=suppress_bright_bands)
+    max_arr = _stretch_uint8(rgb, contrast_enhance, channel_mode="max",
+                             suppress_bright_bands=suppress_bright_bands)
+    return (mean_arr, "pillow"), (max_arr, "pillow")
+
+
+def _load_image_arrays_both(
+    path: str,
+    contrast_enhance: bool = True,
+    suppress_bright_bands: bool = False,
+):
+    """Single-decode (mean, max) candidate pair; see the pillow helper.
+
+    DNG sources are single-channel, so both candidates are the same array
+    (mirroring the legacy ``channel_mode`` no-op there).
+    """
+    if Path(path).suffix.lower() == ".dng":
+        result = _load_image_array(path, contrast_enhance, channel_mode="mean",
+                                   suppress_bright_bands=suppress_bright_bands,
+                                   return_loader=True)
+        return result, result
+    return _load_pillow_image_arrays_both(
+        path, contrast_enhance, suppress_bright_bands=suppress_bright_bands
+    )
 
 
 def _load_image_array(
@@ -909,11 +981,21 @@ def _suppress_bright_scan_bands(arr):
         return arr
     h, w = arr.shape
     is_horizontal = w >= h
-    work = arr.astype(np.float32)
-    max_val = float(work.max())
-    if max_val <= 0:
-        return arr
-    proj = work.mean(axis=0) if is_horizontal else work.mean(axis=1)
+    if arr.dtype == np.uint8:
+        max_val = float(arr.max())
+        if max_val <= 0:
+            return arr
+        # uint8-native projection: pairwise float32 accumulation is exact
+        # for uint8 sums, so this avoids a full-scan float32 copy while
+        # yielding the same projection values bit-for-bit.
+        proj = arr.mean(axis=0, dtype=np.float32) if is_horizontal else arr.mean(axis=1, dtype=np.float32)
+        work = arr
+    else:
+        work = arr.astype(np.float32)
+        max_val = float(work.max())
+        if max_val <= 0:
+            return arr
+        proj = work.mean(axis=0) if is_horizontal else work.mean(axis=1)
     proj01 = proj / max_val
     n = len(proj01)
     if n < 64:
@@ -2158,25 +2240,37 @@ def _refine_120_gap_edges_multiband(
     max_spread = max(20, int(pitch * 0.06))
     refined = []
 
+    # PERF-OPT-001: each band projection/gradient is gap-independent, so
+    # compute the three once instead of once per gap (11 gaps on a 120
+    # roll).  uint8 uses the native float32-accumulation mean, bit-equal
+    # to the legacy astype(float32) mean; other dtypes keep the old path.
+    band_gradients = []
+    for band_index in range(3):
+        band_near = int(band_bounds[band_index])
+        band_far = int(band_bounds[band_index + 1])
+        if band_far <= band_near:
+            band_gradients.append(None)
+            continue
+        if arr.dtype == np.uint8:
+            if is_horizontal:
+                projection = arr[band_near:band_far, :].mean(axis=0, dtype=np.float32)
+            else:
+                projection = arr[:, band_near:band_far].mean(axis=1, dtype=np.float32)
+        elif is_horizontal:
+            projection = np.mean(arr[band_near:band_far, :].astype(np.float32), axis=0)
+        else:
+            projection = np.mean(arr[:, band_near:band_far].astype(np.float32), axis=1)
+        band_gradients.append(np.abs(np.diff(projection, prepend=projection[0])))
+
     for original_left, original_right in gap_edges:
         center = (original_left + original_right) // 2
         left_positions = []
         right_positions = []
 
         for band_index in range(3):
-            band_near = int(band_bounds[band_index])
-            band_far = int(band_bounds[band_index + 1])
-            if band_far <= band_near:
+            gradient = band_gradients[band_index]
+            if gradient is None:
                 continue
-            if is_horizontal:
-                projection = np.mean(
-                    arr[band_near:band_far, :].astype(np.float32), axis=0
-                )
-            else:
-                projection = np.mean(
-                    arr[:, band_near:band_far].astype(np.float32), axis=1
-                )
-            gradient = np.abs(np.diff(projection, prepend=projection[0]))
 
             left_start = max(0, center - search_half)
             left_end = max(left_start, center - center_guard)
@@ -3267,12 +3361,15 @@ def analyze_image(
     orig_loader = input_loader
     orig_path_used = image_path
 
+    # PERF-OPT-001: when an original is supplied, decode it once and derive
+    # both channel candidates from that single decode (mean now, max below).
+    orig_arr_max = None
     if original_path:
         try:
             # P1-6: leak masking happens inside the loader, before the
             # percentile stretch (post-stretch the leak/plateau gap is gone).
-            orig_arr, orig_loader = _load_image_array(
-                original_path, return_loader=True, suppress_bright_bands=True
+            (orig_arr, orig_loader), (orig_arr_max, _) = _load_image_arrays_both(
+                original_path, suppress_bright_bands=True
             )
             orig_h, orig_w = orig_arr.shape
             orig_path_used = original_path
@@ -3311,8 +3408,11 @@ def analyze_image(
     # final score (shape first, variance as tiebreak) to take over.
     # ------------------------------------------------------------------
     channel_mode = "mean"
-    orig_arr_max = None
-    if _is_color_image_path(orig_path_used):
+    if orig_arr_max is None and not original_path and _is_color_image_path(orig_path_used):
+        # No separate original: the thumbnail decode at entry was mean-only,
+        # so derive the max candidate from one further decode-path call
+        # (this is the image_path===orig_path_used case the legacy code
+        # paid a second full decode for as well).
         try:
             # P0-6 candidate; P1-6 masking applies here too so the mask always
             # matches whichever channel array wins.
@@ -3373,7 +3473,10 @@ def analyze_image(
     mean_frames, mean_result, mean_failed, mean_score = _channel_candidate(orig_smoothed)
     sel_frames, sel_result, sel_failed = mean_frames, mean_result, mean_failed
 
-    if orig_arr_max is not None and orig_arr_max.shape == orig_arr.shape:
+    if orig_arr_max is not None and orig_arr_max.shape == orig_arr.shape and not np.array_equal(orig_arr, orig_arr_max):
+        # PERF-OPT-001: a max candidate identical to the mean array (true
+        # for every grayscale/16-bit source) scores identically, so skip
+        # the duplicate candidate evaluation entirely.
         max_projection, max_smoothed = _projection_and_smoothed(orig_arr_max)
         max_frames, max_result, max_failed, max_score = _channel_candidate(max_smoothed)
         if math.isfinite(mean_score):
