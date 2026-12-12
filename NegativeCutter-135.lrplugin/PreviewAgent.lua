@@ -228,25 +228,23 @@ local function reviewWithContext(functionContext, request, runtime)
   session:edit(snapshotFromProperties())
 
   local f, bind = runtime:viewFactory(), function(key) return runtime:bind(key) end
-  local contents = f:column {
+  local contents = f:row {
     bind_to_object = props,
     spacing = f:control_spacing(),
     f:picture { value = bind "previewPath", width = 720, height = 480 },
-    f:row { spacing = f:label_spacing(), f:static_text { title = "上边界", width = 90 },
-      f:edit_field { value = bind "topPx", width_in_chars = 7, precision = 0, immediate = true },
-      f:static_text { title = "px" } },
-    f:row { spacing = f:label_spacing(), f:static_text { title = "下边界", width = 90 },
-      f:edit_field { value = bind "bottomPx", width_in_chars = 7, precision = 0, immediate = true },
-      f:static_text { title = "px" } },
-    f:row { spacing = f:label_spacing(), f:static_text { title = "左边界", width = 90 },
-      f:edit_field { value = bind "leftPx", width_in_chars = 7, precision = 0, immediate = true },
-      f:static_text { title = "px" } },
-    f:row { spacing = f:label_spacing(), f:static_text { title = "右边界", width = 90 },
-      f:edit_field { value = bind "rightPx", width_in_chars = 7, precision = 0, immediate = true },
-      f:static_text { title = "px" } },
-    f:row {
+    f:column {
+      spacing = f:control_spacing(),
+      f:static_text { title = "边界微调 · px" },
+      f:row { spacing = f:label_spacing(), f:static_text { title = "上", width = 28 },
+        f:edit_field { value = bind "topPx", width_in_chars = 7, precision = 0, immediate = true } },
+      f:row { spacing = f:label_spacing(), f:static_text { title = "下", width = 28 },
+        f:edit_field { value = bind "bottomPx", width_in_chars = 7, precision = 0, immediate = true } },
+      f:row { spacing = f:label_spacing(), f:static_text { title = "左", width = 28 },
+        f:edit_field { value = bind "leftPx", width_in_chars = 7, precision = 0, immediate = true } },
+      f:row { spacing = f:label_spacing(), f:static_text { title = "右", width = 28 },
+        f:edit_field { value = bind "rightPx", width_in_chars = 7, precision = 0, immediate = true } },
       f:push_button { title = "重置", action = function() session:Reset() end },
-      f:static_text { title = bind "failureText", fill_horizontal = 1 },
+      f:static_text { title = bind "failureText", width = 170, height_in_lines = 6 },
     },
   }
   local ok, modalResult = protected(runtime, function()

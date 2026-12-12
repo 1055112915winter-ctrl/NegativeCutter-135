@@ -148,13 +148,16 @@ repeat with sourceVariantReference in sourceVariants
     end try
 end repeat
 
-set summaryText to "已处理 " & processedCount & " 张扫描，创建 " & createdCount & " 个裁切变体。"
+set summaryText to "已创建 " & createdCount & " 个变体 · 已处理 " & processedCount & " 张"
+set logSummary to summaryText
 if (count of failures) > 0 then
-    set summaryText to summaryText & return & return & "失败 " & (count of failures) & " 张：" & return
+    set summaryText to "失败 " & (count of failures) & " 张 · " & summaryText
+    set logSummary to summaryText & return
     repeat with failureText in failures
-        set summaryText to summaryText & "• " & (contents of failureText) & return
+        set logSummary to logSummary & "• " & (contents of failureText) & return
     end repeat
+    set summaryText to summaryText & return & (item 1 of failures)
 end if
 
-do shell script "/usr/bin/printf 'SUMMARY\\t%s\\n' " & quoted form of summaryText & " >> " & quoted form of logPath
+do shell script "/usr/bin/printf 'SUMMARY\\t%s\\n' " & quoted form of logSummary & " >> " & quoted form of logPath
 display notification summaryText with title "NegativeCutter"

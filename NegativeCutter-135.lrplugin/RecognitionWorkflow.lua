@@ -89,15 +89,15 @@ function RecognitionWorkflow.new(dependencies)
             f:edit_field { value = bind "expectedFrames", width_in_chars = 6, precision = 0 },
           },
           f:row {
-            f:static_text { title = "胶片格式:", width = 90 },
+            f:static_text { title = "画幅", width = 145 },
             f:popup_menu { value = bind "formatIndex", items = menuItems(FORMAT_OPTIONS), width_in_chars = 16 },
           },
           f:row {
-            f:static_text { title = "胶片类型:", width = 90 },
+            f:static_text { title = "胶片类型", width = 145 },
             f:popup_menu { value = bind "filmTypeIndex", items = menuItems(filmTypes), width_in_chars = 16 },
           },
           f:row {
-            f:static_text { title = "预览方式:", width = 90 },
+            f:static_text { title = "复核", width = 145 },
             f:popup_menu { value = bind "previewModeIndex", items = menuItems(PREVIEW_MODES), width_in_chars = 16 },
           },
         },
@@ -210,7 +210,7 @@ function RecognitionWorkflow.new(dependencies)
             local preview = previewDetection(
               detection,
               runtime,
-              string.format("逐张预览 %d/%d · %s", index, totalPhotos, detection.fileName)
+              string.format("裁切复核 %d/%d · %s", index, totalPhotos, detection.fileName)
             )
             if progress:isCanceled() or preview.status == "canceled" then
               stats.canceled = true
@@ -233,7 +233,7 @@ function RecognitionWorkflow.new(dependencies)
           elseif settings.previewMode == "batch_uniform" then
             if not sharedOffsets then
               updateCaption("preview", detection.fileName, index)
-              local preview = previewDetection(detection, runtime, "整批统一预览 · " .. detection.fileName)
+              local preview = previewDetection(detection, runtime, "裁切复核 · 整批统一 · " .. detection.fileName)
               if progress:isCanceled() or preview.status == "canceled" then
                 stats.canceled = true
                 break

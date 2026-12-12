@@ -1,37 +1,38 @@
-"""NegativeCutter darkroom precision-instrument design system."""
+"""NegativeCutter macOS B design system."""
 
 from PyQt6.QtGui import QColor
 
 # Surfaces
-PAGE_BG = "#101315"
-CARD_BG = "#171b1e"
-SURFACE_BG = "#1a1f22"
-PANEL_BG = "#23292c"
+PAGE_BG = "#191a1c"
+CARD_BG = "#242528"
+SURFACE_BG = "#303135"
+PANEL_BG = "#404246"
 CANVAS_BG = "#050708"
+CANVAS_BG_LIGHT = "#eceff2"
 
 # Text
-TEXT_PRIMARY = "#edf0ee"
-TEXT_SECONDARY = "#a7adb0"
-TEXT_TERTIARY = "#7d868b"
+TEXT_PRIMARY = "#f4f5f8"
+TEXT_SECONDARY = "#bfc3ca"
+TEXT_TERTIARY = "#bfc3ca"
 
 # Accents
-BRAND = "#d7a75e"
-BRAND_LIGHT = "#e6b86e"
-BRAND_DIM = "#b78945"
-ERROR = "#d05d5d"
-FOCUS = BRAND
+BRAND = "#076adf"
+BRAND_LIGHT = "#1677ee"
+BRAND_DIM = "#0055bb"
+ERROR = "#ffafa1"
+FOCUS = "#339aff"
 
 # Borders
-BORDER_LIGHT = "#252c2f"
-BORDER_WARM = "#323b3f"
-BORDER_HOVER = "#465156"
+BORDER_LIGHT = "#303135"
+BORDER_WARM = "#404246"
+BORDER_HOVER = "#515359"
 RING_WARM = "#c9ced0"
 
 # Buttons
 BTN_SAND_BG = PANEL_BG
 BTN_SAND_TEXT = TEXT_PRIMARY
 BTN_BRAND_BG = BRAND
-BTN_BRAND_TEXT = "#16130e"
+BTN_BRAND_TEXT = "#ffffff"
 BTN_DARK_BG = BORDER_HOVER
 BTN_DARK_TEXT = TEXT_PRIMARY
 

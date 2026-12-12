@@ -41,7 +41,7 @@ class PreviewDialogContractTests(unittest.TestCase):
         self.assertEqual(self.agent.count("f:picture"), 1)
         self.assertEqual(self.agent.count("f:edit_field"), 4)
         self.assertEqual(self.agent.count("immediate = true"), 4)
-        self.assertEqual(self.agent.count('title = "px"'), 4)
+        self.assertEqual(self.agent.count('title = "边界微调 · px"'), 1)
         for token in (
             'bind "previewPath"',
             'precision = 0',

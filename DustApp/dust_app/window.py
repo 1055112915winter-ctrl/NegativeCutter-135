@@ -5,8 +5,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QAction, QKeySequence
+from PyQt6.QtCore import Qt, QEvent, QEventLoop, QThread, pyqtSignal
+from PyQt6.QtGui import QAction, QPixmap, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (
 from dust_app import __version__
 from dust_app.canvas import DustCanvas
 from shared_ui.logo import create_app_icon
-from shared_ui.style_sheet import build_stylesheet
+from shared_ui import install_theme
 
 
 class DustWorker(QThread):
@@ -37,16 +37,16 @@ class DustWorker(QThread):
     failed = pyqtSignal(str)
     cancelled = pyqtSignal()
 
-    def __init__(self, image_path: str, sensitivity: int, parent=None):
+    def __init__(self, image, sensitivity: int, parent=None):
         super().__init__(parent)
-        self._image_path = image_path
+        self._image = image
         self._sensitivity = sensitivity
 
     def run(self):
         from negativecutter_core import dust
 
         try:
-            image = dust.imread_any(self._image_path)
+            image = self._image
             stripes = dust.detect_stripes(
                 image,
                 sensitivity=self._sensitivity,
@@ -66,6 +66,40 @@ class DustWorker(QThread):
             self.failed.emit(str(exc))
 
 
+class RepairWorker(QThread):
+    def __init__(self, window):
+        super().__init__(window)
+        self.revision = window._revision
+        self.source = window._original
+        self.spots = window._spots if window._dust_check.isChecked() else None
+        self.excluded = set(window._excluded)
+        self.stripes = window._stripes if window._stripe_check.isChecked() else None
+        self.lines = window._lama_check.isChecked()
+        self.result = self.error = None
+
+    def run(self):
+        from negativecutter_core import dust
+
+        try:
+            image = self.source.copy()
+            if self.stripes and self.stripes.mask.any():
+                image = dust.repair_stripes(image, self.stripes.mask,
+                                            is_cancelled=self.isInterruptionRequested)
+            if self.spots and not self.isInterruptionRequested():
+                dust.repair_image(image, self.spots.active_mask(self.excluded),
+                                  is_cancelled=self.isInterruptionRequested)
+            if self.lines and not self.isInterruptionRequested():
+                from negativecutter_core import lama_component, tilted_stripes
+
+                tracks = tilted_stripes.detect_tilted_stripes(
+                    image, min_dev=4.5, min_span_ratio=0.15)
+                if tracks:
+                    image, _ = lama_component.repair_lines(image, tracks)
+            self.result = image
+        except Exception as exc:
+            self.error = str(exc)
+
+
 class DustWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -80,19 +114,17 @@ class DustWindow(QMainWindow):
         self._worker: DustWorker | None = None
         self._progress: QProgressDialog | None = None
 
+        self._revision = 0
+        self._repair = self._repaired = self._original = None
+        self._holding = False
         self._build_ui()
+        QApplication.instance().installEventFilter(self)
         self._build_shortcuts()
         self._refresh_lama_ui()
 
     # ------------------------------------------------------------------ #
     # UI
     # ------------------------------------------------------------------ #
-
-    @staticmethod
-    def _make_card() -> QWidget:
-        card = QWidget()
-        card.setObjectName("card")
-        return card
 
     @staticmethod
     def _section_title(text: str) -> QLabel:
@@ -103,109 +135,133 @@ class DustWindow(QMainWindow):
     def _build_ui(self) -> None:
         central = QWidget()
         root = QHBoxLayout(central)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        root.setContentsMargins(16, 16, 16, 0)
+        root.setSpacing(16)
 
         self._canvas = DustCanvas()
-        root.addWidget(self._canvas, 1)
+        stage = QVBoxLayout()
+        stage.setSpacing(8)
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self._btn_marks = QPushButton("隐藏标记")
+        self._btn_marks.setCheckable(True)
+        self._btn_marks.toggled.connect(self._update_view)
+        self._btn_effect = QPushButton("修复效果")
+        self._btn_effect.setToolTip("按住空格查看修复效果")
+        self._btn_effect.setEnabled(False)
+        self._btn_effect.setCheckable(True)
+        self._btn_effect.toggled.connect(self._update_view)
+        bar.addWidget(self._btn_marks)
+        bar.addWidget(self._btn_effect)
+        bar.addStretch()
+        self._mode = QLabel("未打开照片")
+        bar.addWidget(self._mode)
+        stage.addLayout(bar)
+        stage.addWidget(self._canvas, 1)
+        root.addLayout(stage, 1)
+
+        side = QVBoxLayout()
+        side.setSpacing(8)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self._btn_open = QPushButton("打开扫描图")
+        self._btn_open.clicked.connect(self._on_open)
+        self._btn_export = QPushButton("导出修复 TIFF")
+        self._btn_export.setObjectName("primary")
+        self._btn_export.setToolTip("保存至原图所在文件夹，文件名追加 _NC除尘")
+        self._btn_export.setEnabled(False)
+        self._btn_export.clicked.connect(self._on_export)
+        for button in (self._btn_open, self._btn_export):
+            button.setMinimumHeight(40)
+            actions.addWidget(button, 1)
+        side.addLayout(actions)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(360)
-        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        scroll.setFixedWidth(336)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         panel = QWidget()
-        panel_layout = QVBoxLayout(panel)
-        panel_layout.setContentsMargins(16, 20, 16, 20)
-        panel_layout.setSpacing(14)
-
-        brand = QLabel("NEGATIVE CUTTER")
-        brand.setObjectName("brand")
-        sub = QLabel("DUST & STRIPE REPAIR")
-        sub.setObjectName("subheading")
-        panel_layout.addWidget(brand)
-        panel_layout.addWidget(sub)
-
-        card_scan = self._make_card()
-        cs = QVBoxLayout(card_scan)
-        cs.setContentsMargins(15, 14, 15, 15)
-        cs.setSpacing(10)
-        cs.addWidget(self._section_title("SCAN"))
-        self._btn_open = QPushButton("打开扫描图")
-        self._btn_open.setObjectName("primary")
-        self._btn_open.setMinimumHeight(40)
-        self._btn_open.clicked.connect(self._on_open)
-        cs.addWidget(self._btn_open)
+        settings = QVBoxLayout(panel)
+        settings.setContentsMargins(8, 8, 8, 8)
+        settings.setSpacing(8)
         self._file_label = QLabel("未打开文件")
         self._file_label.setWordWrap(True)
-        cs.addWidget(self._file_label)
-        panel_layout.addWidget(card_scan)
+        settings.addWidget(self._file_label)
+        settings.addSpacing(8)
+        settings.addWidget(self._section_title("检测"))
 
-        card_dust = self._make_card()
-        cd = QVBoxLayout(card_dust)
-        cd.setContentsMargins(15, 14, 15, 15)
-        cd.setSpacing(10)
-        cd.addWidget(self._section_title("DUST"))
-        cd.addWidget(QLabel("除尘灵敏度"))
+        def setting(name, control):
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            label = QLabel(name)
+            label.setBuddy(control)
+            control.setAccessibleName(name)
+            control.setMinimumHeight(32)
+            row.addWidget(label)
+            row.addStretch()
+            row.addWidget(control)
+            settings.addLayout(row)
+
         self._sensitivity = QComboBox()
-        self._sensitivity.setMinimumHeight(40)
+        self._sensitivity.setFixedWidth(144)
         self._sensitivity.addItem("保守", 15)
         self._sensitivity.addItem("标准", 30)
         self._sensitivity.addItem("强力", 45)
         self._sensitivity.setCurrentIndex(1)
-        cd.addWidget(self._sensitivity)
+        self._sensitivity.currentIndexChanged.connect(self._clear_detection)
+        setting("灵敏度", self._sensitivity)
+        self._dust_check = QCheckBox()
+        self._stripe_check = QCheckBox()
+        for name, check in (("尘点", self._dust_check), ("竖条纹", self._stripe_check)):
+            check.setChecked(True)
+            check.toggled.connect(self._schedule)
+            setting(name, check)
 
-        self._btn_preview = QPushButton("尘点/条纹预览")
+        self._btn_preview = QPushButton("开始检测")
         self._btn_preview.setEnabled(False)
         self._btn_preview.clicked.connect(self._on_preview)
-        cd.addWidget(self._btn_preview)
-
         self._btn_reset = QPushButton("重置排除")
         self._btn_reset.setEnabled(False)
         self._btn_reset.clicked.connect(self._on_reset_exclusions)
-        cd.addWidget(self._btn_reset)
-
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addWidget(self._btn_preview)
+        buttons.addWidget(self._btn_reset)
+        settings.addLayout(buttons)
         self._status_label = QLabel("未检测")
         self._status_label.setWordWrap(True)
-        cd.addWidget(self._status_label)
-        panel_layout.addWidget(card_dust)
-
-        card_lines = self._make_card()
-        cl = QVBoxLayout(card_lines)
-        cl.setContentsMargins(15, 14, 15, 15)
-        cl.setSpacing(10)
-        cl.addWidget(self._section_title("LINES"))
-        self._lama_check = QCheckBox("细线修补（LaMa 组件）")
-        self._lama_check.setMinimumHeight(32)
-        cl.addWidget(self._lama_check)
-        self._btn_lama_install = QPushButton("安装 LaMa 组件…")
+        settings.addWidget(self._status_label)
+        self._btn_retry = QPushButton("重试")
+        self._btn_retry.clicked.connect(self._retry)
+        self._btn_retry.hide()
+        settings.addWidget(self._btn_retry)
+        settings.addSpacing(16)
+        settings.addWidget(self._section_title("修复"))
+        self._lama_check = QCheckBox()
+        self._lama_check.toggled.connect(self._schedule)
+        setting("细线修补", self._lama_check)
+        self._btn_lama_install = QPushButton()
         self._btn_lama_install.clicked.connect(self._on_install_lama)
-        cl.addWidget(self._btn_lama_install)
-        self._lama_status = QLabel("")
-        self._lama_status.setWordWrap(True)
-        cl.addWidget(self._lama_status)
-        panel_layout.addWidget(card_lines)
-
-        card_output = self._make_card()
-        co = QVBoxLayout(card_output)
-        co.setContentsMargins(15, 14, 15, 15)
-        co.setSpacing(10)
-        co.addWidget(self._section_title("OUTPUT"))
-        self._btn_export = QPushButton("导出修复 TIFF")
-        self._btn_export.setEnabled(False)
-        self._btn_export.clicked.connect(self._on_export)
-        co.addWidget(self._btn_export)
-        hint = QLabel("输出为原图旁的 _NC除尘.tif，源文件不会被覆盖。")
-        hint.setWordWrap(True)
-        co.addWidget(hint)
-        panel_layout.addWidget(card_output)
-
-        panel_layout.addStretch(1)
+        settings.addWidget(self._btn_lama_install)
+        settings.addStretch(1)
         scroll.setWidget(panel)
-        root.addWidget(scroll)
+        side.addWidget(scroll, 1)
+        root.addLayout(side)
         self.setCentralWidget(central)
-
         self._status = self.statusBar()
-        self._status.showMessage(f"NegativeCutter Dust v{__version__} — 就绪，请打开扫描图像文件")
+
+    def _retry(self):
+        if self._spots is None:
+            self._on_preview()
+        else:
+            self._schedule()
+
+    def _show_failure(self, title, message):
+        self._status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._status_label.setText(f"{title}：{message}")
+        self._btn_retry.show()
+        self._btn_export.setEnabled(False)
+        self._status.clearMessage()
 
     def _build_shortcuts(self) -> None:
         open_action = QAction(self)
@@ -234,8 +290,9 @@ class DustWindow(QMainWindow):
             QMessageBox.warning(self, "无法打开图像", str(exc))
             return
         self._image_path = path
-        self._clear_detection()
+        self._original = image
         self._canvas.set_image(image)
+        self._clear_detection()
         height, width = image.shape[:2]
         depth = image.dtype.itemsize * 8
         self._file_label.setText(f"{Path(path).name}\n{width}×{height}  {depth}bit")
@@ -249,6 +306,7 @@ class DustWindow(QMainWindow):
     def _on_preview(self) -> None:
         if self._image_path is None or self._worker is not None:
             return
+        self._clear_detection()
         self._btn_preview.setEnabled(False)
         progress = QProgressDialog("正在检测尘点和竖条纹...", "取消", 0, 100, self)
         progress.setWindowModality(Qt.WindowModality.WindowModal)
@@ -256,7 +314,8 @@ class DustWindow(QMainWindow):
         progress.setValue(0)
         progress.show()
         self._progress = progress
-        worker = DustWorker(self._image_path, self._sensitivity.currentData(), self)
+        worker = DustWorker(self._original, self._sensitivity.currentData(), self)
+        worker.revision = self._revision
         self._worker = worker
         worker.progress.connect(progress.setValue)
         worker.finished_ok.connect(self._on_detected)
@@ -274,8 +333,6 @@ class DustWindow(QMainWindow):
             self._lama_check.setChecked(False)
         self._btn_lama_install.setText(
             "重新安装 LaMa 组件…" if installed else "安装 LaMa 组件…")
-        self._lama_status.setText(
-            "组件已安装" if installed else "未安装（需单独下载组件包）")
 
     def _on_install_lama(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -290,11 +347,14 @@ class DustWindow(QMainWindow):
             QMessageBox.warning(self, "安装失败", str(exc))
             return
         self._refresh_lama_ui()
+        if self._lama_check.isChecked():
+            self._schedule()
         self._status.showMessage("LaMa 组件已安装")
 
     def _cleanup_worker(self) -> None:
         if self._worker is not None:
-            self._worker.wait(10000)
+            self._worker.wait()
+            self._worker.deleteLater()
         self._worker = None
         if self._progress is not None:
             self._progress.close()
@@ -302,23 +362,26 @@ class DustWindow(QMainWindow):
         self._btn_preview.setEnabled(self._image_path is not None)
 
     def _on_detected(self, payload) -> None:
+        if self._worker and (self._worker.revision != self._revision
+                             or self._progress.wasCanceled()):
+            self._cleanup_worker()
+            return
         self._cleanup_worker()
         self._spots = payload["spots"]
         self._stripes = payload["stripes"]
         self._excluded = set()
         self._canvas.set_dust_spots(self._spots.spots, on_toggle=self._on_toggle_spot)
         self._canvas.set_stripe_bands(self._stripes.bands)
-        self._refresh_status()
-        self._btn_export.setEnabled(True)
-        self._status.showMessage(
-            f"缺陷检测完成：尘点 {len(self._spots.spots)} 处，竖条纹 {len(self._stripes.bands)} 条"
-        )
+        self._schedule()
 
     def _on_detect_failed(self, message: str) -> None:
+        if self._worker and (self._worker.revision != self._revision
+                             or self._progress.wasCanceled()):
+            self._cleanup_worker()
+            return
         self._cleanup_worker()
         self._clear_detection()
-        self._status.showMessage(f"缺陷检测失败: {message}")
-        QMessageBox.warning(self, "缺陷检测失败", message)
+        self._show_failure("检测失败", message)
 
     def _on_detect_cancelled(self) -> None:
         self._cleanup_worker()
@@ -332,7 +395,7 @@ class DustWindow(QMainWindow):
         else:
             self._excluded.add(index)
         self._canvas.set_spot_excluded(index, index in self._excluded)
-        self._refresh_status()
+        self._schedule()
 
     def _on_reset_exclusions(self) -> None:
         if self._spots is None:
@@ -340,7 +403,7 @@ class DustWindow(QMainWindow):
         for index in sorted(self._excluded):
             self._canvas.set_spot_excluded(index, False)
         self._excluded = set()
-        self._refresh_status()
+        self._schedule()
 
     def _refresh_status(self) -> None:
         if self._spots is None:
@@ -355,9 +418,11 @@ class DustWindow(QMainWindow):
         self._btn_reset.setEnabled(bool(self._excluded))
 
     def _clear_detection(self) -> None:
+        self._status.clearMessage()
         self._spots = None
         self._stripes = None
         self._excluded = set()
+        self._schedule()
         self._canvas.clear_dust_spots()
         self._canvas.clear_stripe_bands()
         self._status_label.setText("未检测")
@@ -367,6 +432,79 @@ class DustWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     # Export
     # ------------------------------------------------------------------ #
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.WindowDeactivate and obj is self:
+            self._hold(False)
+        if (event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
+                and event.key() == Qt.Key.Key_Space
+                and isinstance(obj, QWidget) and obj.window() is self
+                and (self._holding or self._repaired is not None)):
+            if not event.isAutoRepeat():
+                self._hold(event.type() == QEvent.Type.KeyPress)
+            return True
+        return super().eventFilter(obj, event)
+
+    def _hold(self, active):
+        self._holding = active and self._repaired is not None
+        self._update_view()
+
+    def _update_view(self):
+        hidden = self._btn_marks.isChecked()
+        self._btn_marks.setText("显示标记" if hidden else "隐藏标记")
+        if self._original is not None:
+            after = self._holding != self._btn_effect.isChecked()
+            self._canvas.show_layers(after, not hidden)
+            if self._repaired is not None or self._spots is None:
+                self._mode.setText("修复效果" if after else "原图")
+
+    def _schedule(self):
+        self._btn_retry.hide()
+        self._btn_preview.setText("重新检测" if self._spots else "开始检测")
+        self._revision += 1
+        self._repaired = None
+        self._btn_effect.setChecked(False)
+        self._hold(False)
+        self._canvas._after = None
+        self._btn_effect.setEnabled(False)
+        self._btn_export.setEnabled(self._spots is not None)
+        self._refresh_status()
+        if self._repair:
+            self._repair.requestInterruption()
+        elif self._spots is not None:
+            self._start_repair()
+
+    def _start_repair(self):
+        self._mode.setText("正在生成修复预览…")
+        self._repair = RepairWorker(self)
+        self._repair.finished.connect(self._accept_repair)
+        self._repair.start()
+
+    def _accept_repair(self):
+        worker = self._repair
+        self._repair = None
+        worker.deleteLater()
+        if worker.revision != self._revision:
+            if self._spots is not None:
+                self._start_repair()
+            return
+        if worker.error is not None:
+            self._mode.setText("原图")
+            self._show_failure("修复失败", worker.error)
+            return
+        self._repaired = worker.result
+        self._canvas._after = QPixmap.fromImage(self._canvas.display_image(worker.result))
+        self._btn_effect.setEnabled(True)
+        self._btn_export.setEnabled(True)
+        self._update_view()
+
+    def closeEvent(self, event):
+        self._clear_detection()
+        for worker in (self._worker, self._repair):
+            if worker:
+                worker.requestInterruption()
+                worker.wait()
+        super().closeEvent(event)
 
     def _on_export(self) -> None:
         from negativecutter_core import dust
@@ -380,42 +518,16 @@ class DustWindow(QMainWindow):
             suffix += 1
             output = source.with_name(f"{source.stem}_NC除尘_{suffix}.tif")
 
-        spots_mask = self._spots.active_mask(self._excluded)
-        stripes_mask = self._stripes.mask if self._stripes is not None else None
-
-        progress = QProgressDialog("正在修复图像...", "取消", 0, 100, self)
-        progress.setWindowModality(Qt.WindowModality.WindowModal)
-        progress.setMinimumDuration(0)
-        progress.show()
-
+        revision = self._revision
+        while self._repair and revision == self._revision:
+            loop = QEventLoop()
+            self._repair.finished.connect(loop.quit)
+            self._btn_export.setEnabled(False)
+            loop.exec()
+        if revision != self._revision or self._repaired is None:
+            return
         try:
-            image = dust.imread_any(str(source))
-            if stripes_mask is not None and stripes_mask.any():
-                progress.setLabelText("正在修补竖条纹...")
-                progress.setValue(5)
-                QApplication.processEvents()
-                image = dust.repair_stripes(image, stripes_mask)
-            progress.setLabelText("正在修补尘点...")
-            dust.repair_image(
-                image,
-                spots_mask,
-                on_progress=lambda f: progress.setValue(10 + int(f * 80)),
-                is_cancelled=progress.wasCanceled,
-            )
-            if self._lama_check.isChecked():
-                from negativecutter_core import lama_component, tilted_stripes
-
-                progress.setLabelText("正在修补细线（LaMa）...")
-                progress.setValue(91)
-                QApplication.processEvents()
-                tracks = tilted_stripes.detect_tilted_stripes(
-                    image, min_dev=4.5, min_span_ratio=0.15)
-                if tracks:
-                    image, _ = lama_component.repair_lines(image, tracks)
-            if progress.wasCanceled():
-                self._status.showMessage("修复已取消，未写出文件")
-                return
-            progress.setValue(97)
+            image = self._repaired
             dust.write_image(str(output), image)
         except dust.DustCancelledError:
             self._status.showMessage("修复已取消，未写出文件")
@@ -430,8 +542,7 @@ class DustWindow(QMainWindow):
             )
             self._status.showMessage(f"导出失败: {exc}")
             return
-        finally:
-            progress.close()
+
 
         self._status.showMessage(f"已导出修复 TIFF: {output}")
 
@@ -440,8 +551,8 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("NegativeCutter Dust")
     app.setApplicationDisplayName("NegativeCutter Dust")
-    app.setStyleSheet(build_stylesheet())
     window = DustWindow()
+    install_theme(app, window)
     window.show()
     if len(sys.argv) > 1:
         from pathlib import Path

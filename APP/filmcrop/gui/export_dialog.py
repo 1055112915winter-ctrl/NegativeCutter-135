@@ -2,7 +2,8 @@
 
 from pathlib import Path
 
-from PyQt6.QtCore import QSettings
+from PyQt6.QtCore import QEasingCurve, QRectF, QSettings, Qt, QTimer, QVariantAnimation
+from PyQt6.QtGui import QPainter, QPen
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -12,9 +13,119 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QLabel,
     QPushButton,
-    QSpinBox,
+    QGroupBox,
+    QHBoxLayout,
+    QSlider,
+    QVBoxLayout,
     QWidget,
 )
+
+
+def dialog_group(parent_layout, title):
+    group = QGroupBox(title)
+    parent_layout.addWidget(group)
+    form = QFormLayout(group)
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+    form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    form.setSpacing(10)
+    return form
+
+
+class QualitySlider(QSlider):
+    """Use the real value for export while the track and number catch up."""
+
+    def __init__(self, minimum, value):
+        super().__init__(Qt.Orientation.Horizontal)
+        self.setAccessibleName("JPEG 质量")
+        self.setRange(minimum, 100)
+        self.setValue(value)
+        self.setMinimumWidth(200)
+        self.setFixedHeight(72)
+        self.display_value = float(self.value())
+        self._motion = QVariantAnimation(self)
+        self._motion.setDuration(96)
+        self._motion.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._motion.valueChanged.connect(self._paint_value)
+        self._motion.finished.connect(self._finish)
+        self._catchup = QTimer(self)
+        self._catchup.setInterval(16)
+        self._catchup.setSingleShot(False)
+        self._catchup.timeout.connect(self._catchup_step)
+        self.valueChanged.connect(self._animate)
+
+    def _finish(self):
+        self._catchup.stop()
+        self._paint_value(float(self.value()))
+
+    def _catchup_step(self):
+        target = float(self.value())
+        if abs(target - self.display_value) < 1:
+            self._catchup.stop()
+            self._paint_value(target)
+            return
+        self._paint_value(self.display_value + (target - self.display_value) * 0.6)
+
+    def _paint_value(self, value):
+        self.display_value = value
+        self.update()
+
+    def _animate(self, value):
+        self._motion.stop()
+        theme = getattr(self.window().parent(), "_nc_appearance", None)
+        if not self.isVisible() or (theme and theme.reduced):
+            self._paint_value(float(value))
+            return
+        self._motion.setStartValue(float(self.display_value))
+        self._motion.setEndValue(float(value))
+        self._motion.start()
+        self._catchup.start()
+
+    def _seek(self, event):
+        fraction = (event.position().x() - 12) / (self.width() - 24)
+        self.setValue(round(self.minimum() + fraction * (100 - self.minimum())))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() >= 24:
+            self.setSliderDown(True)
+            self._seek(event)
+
+    def mouseMoveEvent(self, event):
+        if self.isSliderDown():
+            self._seek(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.isSliderDown():
+            self._seek(event)
+            self.setSliderDown(False)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        palette = self.palette()
+        painter.setPen(palette.windowText().color())
+        painter.drawText(0, 0, self.width(), 24,
+                         Qt.AlignmentFlag.AlignVCenter, "JPEG 质量")
+        painter.save()
+        painter.setClipRect(0, 0, self.width(), 24)
+        low = int(self.display_value)
+        for number in (low, low + 1):
+            y = (number - self.display_value) * 24
+            painter.drawText(QRectF(0, y, self.width(), 24),
+                             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                             str(number))
+        painter.restore()
+
+        fraction = (self.display_value - self.minimum()) / (100 - self.minimum())
+        x = 12 + fraction * (self.width() - 24)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(palette.mid())
+        painter.drawRoundedRect(QRectF(12, 44, self.width() - 24, 8), 4, 4)
+        painter.setBrush(palette.highlight())
+        painter.drawRoundedRect(QRectF(12, 44, x - 12, 8), 4, 4)
+        painter.setBrush(palette.base())
+        painter.setPen(QPen(palette.highlight(), 2) if self.hasFocus()
+                       else QPen(palette.mid(), 1))
+        painter.drawEllipse(QRectF(x - 11.5, 36.5, 23, 23))
 
 
 class ExportDialog(QDialog):
@@ -117,7 +228,7 @@ class ExportDialog(QDialog):
     ):
         super().__init__(parent)
         self.setWindowTitle("导出裁切图像")
-        self.setMinimumWidth(360)
+        self.setMinimumWidth(440)
         self._image_path = image_path
         self._instant_count = max(0, int(instant_count))
         default_format, default_color_space, default_jpeg_quality = self._load_defaults(
@@ -126,9 +237,10 @@ class ExportDialog(QDialog):
             default_jpeg_quality,
         )
 
-        layout = QFormLayout(self)
-        layout.setSpacing(12)
-        layout.setContentsMargins(20, 20, 20, 20)
+        root = QVBoxLayout(self)
+        root.setSpacing(12)
+        root.setContentsMargins(20, 20, 20, 20)
+        layout = dialog_group(root, "图像")
 
         self._format_combo = QComboBox()
         self._format_combo.addItems(["TIFF", "JPEG", "PNG"])
@@ -138,13 +250,11 @@ class ExportDialog(QDialog):
         )
         self._format_combo.setMinimumWidth(100)
         self._format_combo.currentTextChanged.connect(self._on_format_changed)
-        layout.addRow("格式:", self._format_combo)
+        layout.addRow("格式", self._format_combo)
 
-        self._quality_spin = QSpinBox()
-        self._quality_spin.setRange(1, 100)
-        self._quality_spin.setValue(default_jpeg_quality)
-        self._quality_spin.setEnabled(default_format == "JPEG")
-        layout.addRow("JPEG 质量:", self._quality_spin)
+        self._quality_spin = QualitySlider(1, default_jpeg_quality)
+        layout.addRow(self._quality_spin)
+        self._on_format_changed(default_format)
 
         self._color_space_combo = QComboBox()
         self._color_space_combo.addItems(["sRGB", "Adobe RGB", "保留原始"])
@@ -153,7 +263,7 @@ class ExportDialog(QDialog):
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self._color_space_combo.setMinimumWidth(120)
-        layout.addRow("色彩空间:", self._color_space_combo)
+        layout.addRow("色彩空间", self._color_space_combo)
 
         self._instant_target_combo = None
         if self._instant_count > 0:
@@ -165,7 +275,18 @@ class ExportDialog(QDialog):
                 self._instant_target_combo.setToolTip(
                     "部分卡片未识别出照片区域，本次仅可导出整张卡片"
                 )
-            layout.addRow("拍立得裁切:", self._instant_target_combo)
+            layout.addRow("拍立得裁切", self._instant_target_combo)
+
+        layout = dialog_group(root, "保存")
+        row = QHBoxLayout()
+        self._output_dir_edit = QLabel()
+        self._output_dir_edit.setTextFormat(Qt.TextFormat.PlainText)
+        self._output_dir_edit.setWordWrap(True)
+        row.addWidget(self._output_dir_edit, 1)
+        pick_btn = QPushButton("选择…")
+        pick_btn.clicked.connect(self._pick_dir)
+        row.addWidget(pick_btn)
+        layout.addRow("输出目录", row)
 
         self._save_defaults_check = QCheckBox("将当前选项设为默认")
         self._save_defaults_check.setMinimumHeight(40)
@@ -173,10 +294,6 @@ class ExportDialog(QDialog):
             "点击“导出”后保存格式、JPEG 质量和色彩空间；输出目录仍按当前图像确定"
         )
         layout.addRow(self._save_defaults_check)
-
-        self._output_dir_edit = QLabel()
-        self._output_dir_edit.setWordWrap(True)
-        layout.addRow("输出目录:", self._output_dir_edit)
 
         btn_box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -191,10 +308,7 @@ class ExportDialog(QDialog):
         if cancel_btn is not None:
             cancel_btn.setText("取消")
 
-        pick_btn = QPushButton("选择目录...")
-        pick_btn.clicked.connect(self._pick_dir)
-        layout.addRow(pick_btn)
-        layout.addRow(btn_box)
+        root.addWidget(btn_box)
 
         self._output_dir = ""
         self._set_default_dir()
@@ -214,6 +328,7 @@ class ExportDialog(QDialog):
             self._output_dir_edit.setText(d)
 
     def _on_format_changed(self, text: str):
+        self._quality_spin.setVisible(text == "JPEG")
         self._quality_spin.setEnabled(text == "JPEG")
 
     def _accept(self):

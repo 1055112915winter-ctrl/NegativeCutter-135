@@ -1,16 +1,24 @@
-"""Centralized QSS generator for the darkroom theme."""
+"""Shared macOS B controls."""
 
-from shared_ui.theme import (
-    PAGE_BG, CARD_BG, SURFACE_BG, PANEL_BG, CANVAS_BG,
-    TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
-    BRAND, BRAND_LIGHT, BRAND_DIM, ERROR, FOCUS,
-    BORDER_LIGHT, BORDER_WARM, BORDER_HOVER,
-    BTN_SAND_BG, BTN_SAND_TEXT,
-    BTN_BRAND_BG, BTN_BRAND_TEXT,
-)
+from . import theme
 
 
-def build_stylesheet() -> str:
+def build_stylesheet(dark=True) -> str:
+    PAGE_BG, CARD_BG, SURFACE_BG, PANEL_BG = (
+        (theme.PAGE_BG, theme.CARD_BG, theme.SURFACE_BG, theme.PANEL_BG)
+        if dark else ("#e2e4e7", "#eff0f2", "#f8f9fa", "#ffffff")
+    )
+    TEXT_PRIMARY = theme.TEXT_PRIMARY if dark else "#212329"
+    TEXT_SECONDARY = TEXT_TERTIARY = theme.TEXT_SECONDARY if dark else "#595f68"
+    BRAND = BTN_BRAND_BG = theme.BRAND if dark else "#0066d9"
+    BRAND_LIGHT, BRAND_DIM = theme.BRAND_LIGHT, theme.BRAND_DIM
+    BORDER_LIGHT = SURFACE_BG if dark else "#e8ebef"
+    BORDER_WARM = theme.BORDER_WARM if dark else "#d8dce1"
+    BORDER_HOVER = theme.BORDER_HOVER if dark else "#dce7f6"
+    BTN_SAND_BG, BTN_SAND_TEXT = PANEL_BG, TEXT_PRIMARY
+    BTN_BRAND_TEXT = theme.BTN_BRAND_TEXT
+    FOCUS = theme.FOCUS
+    CANVAS_BG = theme.CANVAS_BG if dark else theme.CANVAS_BG_LIGHT
     return f"""
     QMainWindow {{
         background-color: {PAGE_BG};
@@ -18,7 +26,7 @@ def build_stylesheet() -> str:
     QWidget {{
         background-color: {PAGE_BG};
         color: {TEXT_PRIMARY};
-        font-family: "Avenir Next", "Segoe UI", "PingFang SC", sans-serif;
+        font-family: ".AppleSystemUIFont", "PingFang SC", "Segoe UI";
         font-size: 14px;
         border-radius: 0px;
     }}
@@ -41,7 +49,7 @@ def build_stylesheet() -> str:
     QMenu {{
         background-color: {CARD_BG};
         border: 1px solid {BORDER_WARM};
-        border-radius: 4px;
+        border-radius: 16px;
         padding: 6px;
     }}
     QMenu::item {{
@@ -64,7 +72,9 @@ def build_stylesheet() -> str:
         color: {TEXT_SECONDARY};
         border: 1px solid transparent;
         border-radius: 3px;
-        padding: 5px 10px;
+        min-height: 30px;
+        margin: 8px 0;
+        padding: 0 10px;
         font-size: 13px;
         font-weight: 500;
     }}
@@ -80,14 +90,14 @@ def build_stylesheet() -> str:
     QWidget#panel {{
         background-color: {CARD_BG};
         border: 1px solid {BORDER_WARM};
-        border-radius: 6px;
+        border-radius: 16px;
     }}
 
     /* ── Cards (panel sections) ── */
     QWidget#card {{
         background-color: {SURFACE_BG};
         border: 1px solid {BORDER_WARM};
-        border-radius: 5px;
+        border-radius: 16px;
     }}
     QWidget#coordBox {{
         background-color: transparent;
@@ -99,11 +109,15 @@ def build_stylesheet() -> str:
         background-color: {BTN_SAND_BG};
         color: {BTN_SAND_TEXT};
         border: 1px solid {BORDER_WARM};
-        border-radius: 4px;
-        padding: 8px 14px;
+        border-radius: 16px;
+        margin: 8px 0;
+        min-height: 30px;
+        padding: 0 14px;
         font-weight: 600;
         font-size: 13px;
     }}
+    QPushButton[ncMotion="true"] {{ margin: 0; min-height: 46px; }}
+    QPushButton:focus, QPushButton#primary:focus {{ border-color: {FOCUS}; }}
     QPushButton:hover {{
         background-color: {BORDER_HOVER};
         border-color: {BORDER_HOVER};
@@ -133,16 +147,17 @@ def build_stylesheet() -> str:
     }}
 
     /* ── Inputs ── */
-    QSpinBox, QComboBox {{
+    QSpinBox, QDoubleSpinBox, QComboBox {{
         background-color: {PANEL_BG};
         color: {TEXT_PRIMARY};
         border: 1px solid {BORDER_WARM};
-        border-radius: 4px;
-        padding: 7px 10px;
+        border-radius: 16px;
+        margin: 8px 0;
+        padding: 0 12px;
         font-size: 13px;
-        min-height: 20px;
+        min-height: 30px;
     }}
-    QSpinBox:focus, QComboBox:focus {{
+    QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
         border: 1px solid {FOCUS};
     }}
     QComboBox QAbstractItemView {{
@@ -157,7 +172,9 @@ def build_stylesheet() -> str:
         outline: none;
     }}
     QComboBox QAbstractItemView::item {{
-        padding: 8px 14px;
+        margin: 8px 0;
+        min-height: 30px;
+        padding: 0 14px;
         min-height: 24px;
     }}
     QSpinBox::up-button, QSpinBox::down-button {{
@@ -176,7 +193,7 @@ def build_stylesheet() -> str:
         background-color: {PANEL_BG};
         color: {TEXT_PRIMARY};
         border: 1px solid {BORDER_WARM};
-        border-radius: 5px;
+        border-radius: 16px;
         padding: 4px;
         font-size: 12px;
         outline: none;
@@ -191,8 +208,8 @@ def build_stylesheet() -> str:
         border-bottom: none;
     }}
     QListWidget::item:selected {{
-        background-color: #3c3223;
-        color: {TEXT_PRIMARY};
+        background-color: {BRAND};
+        color: white;
     }}
     QListWidget::item:hover:!selected {{
         background-color: {BORDER_LIGHT};
@@ -269,7 +286,7 @@ def build_stylesheet() -> str:
     /* ── Canvas ── */
     QGraphicsView {{
         border: 1px solid {BORDER_WARM};
-        border-radius: 4px;
+        border-radius: 16px;
         background-color: {CANVAS_BG};
     }}
 
@@ -278,9 +295,15 @@ def build_stylesheet() -> str:
         background-color: {PANEL_BG};
         color: {TEXT_PRIMARY};
         border: 1px solid {BORDER_WARM};
-        border-radius: 4px;
+        border-radius: 16px;
         padding: 7px 10px;
     }}
+    QAbstractSpinBox QLineEdit, QComboBox QLineEdit {{
+        padding: 0;
+        background: transparent;
+        border: none;
+    }}
+    QComboBox:hover, QAbstractSpinBox:hover {{ border-color: {FOCUS}; }}
     QLineEdit:focus {{
         border: 1px solid {FOCUS};
     }}

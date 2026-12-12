@@ -10,20 +10,19 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QFileDialog,
-    QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
+    QScrollArea,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
 from filmcrop.batch import FORMAT_LABELS, BatchOptions, BatchSummary, run_batch
+from filmcrop.gui.export_dialog import QualitySlider, dialog_group
 from negativecutter_core import lama_component
 
 
@@ -72,8 +71,17 @@ class BatchDialog(QDialog):
         root.setContentsMargins(20, 20, 20, 20)
         root.setSpacing(12)
 
-        form = QFormLayout()
-        form.setSpacing(10)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._fields = QWidget()
+        groups = QVBoxLayout(self._fields)
+        groups.setContentsMargins(0, 0, 0, 0)
+        groups.setSpacing(12)
+        scroll.setWidget(self._fields)
+        root.addWidget(scroll, 4)
+        self.resize(680, 760)
+        form = dialog_group(groups, "文件夹")
 
         self._input_edit = QLineEdit()
         self._input_edit.setPlaceholderText("扫描图所在文件夹")
@@ -94,6 +102,7 @@ class BatchDialog(QDialog):
         output_row.addWidget(pick_out)
         form.addRow("输出文件夹", self._wrap(output_row))
 
+        form = dialog_group(groups, "裁切")
         self._format_combo = QComboBox()
         for key, label in FORMAT_LABELS.items():
             self._format_combo.addItem(label, key)
@@ -107,18 +116,20 @@ class BatchDialog(QDialog):
         self._mode_combo.addItem("仅照片区域", "photo")
         form.addRow("导出范围", self._mode_combo)
 
+        form = dialog_group(groups, "自动修复")
         self._dust_check = QCheckBox("除尘（尘点 + 竖条纹）")
         self._dust_check.setChecked(True)
-        form.addRow("", self._dust_check)
+        form.addRow(self._dust_check)
 
         self._strength_combo = QComboBox()
         self._strength_combo.addItem("强力（深度除尘 + 毛屑）", True)
         self._strength_combo.addItem("标准（一遍除尘）", False)
         form.addRow("除尘强度", self._strength_combo)
 
+        form = dialog_group(groups, "高级修复")
         self._hairs_check = QCheckBox("修复白色细毛 / 细划痕")
         self._hairs_check.setChecked(True)
-        form.addRow("", self._hairs_check)
+        form.addRow(self._hairs_check)
 
         self._lines_check = QCheckBox("修复斜向 / 彩色细线")
         self._lines_check.setChecked(lama_component.is_installed())
@@ -127,25 +138,24 @@ class BatchDialog(QDialog):
         self._btn_lama_install = QPushButton("安装组件…")
         self._btn_lama_install.clicked.connect(self._on_install_lama)
         lines_row.addWidget(self._btn_lama_install)
-        form.addRow("", self._wrap(lines_row))
+        form.addRow(self._wrap(lines_row))
         self._lama_hint = QLabel("")
+        self._lama_hint.setTextFormat(Qt.TextFormat.PlainText)
         self._lama_hint.setWordWrap(True)
-        form.addRow("", self._lama_hint)
+        form.addRow(self._lama_hint)
 
+        form = dialog_group(groups, "输出")
         self._outfmt_combo = QComboBox()
-        self._outfmt_combo.addItem("JPEG（质量 95）", "jpg")
+        self._outfmt_combo.addItem("JPEG", "jpg")
         self._outfmt_combo.addItem("TIFF（无损）", "tif")
         form.addRow("输出格式", self._outfmt_combo)
 
-        self._quality_spin = QSpinBox()
-        self._quality_spin.setRange(60, 100)
-        self._quality_spin.setValue(95)
+        self._quality_spin = QualitySlider(60, 95)
         self._outfmt_combo.currentIndexChanged.connect(
-            lambda: self._quality_spin.setEnabled(
+            lambda: self._quality_spin.setVisible(
                 self._outfmt_combo.currentData() == "jpg"))
-        form.addRow("JPEG 质量", self._quality_spin)
-
-        root.addLayout(form)
+        form.addRow(self._quality_spin)
+        groups.addStretch()
 
         self._status = QLabel("选择输入/输出文件夹后开始。")
         self._status.setWordWrap(True)
@@ -164,6 +174,7 @@ class BatchDialog(QDialog):
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         self._start_btn = QPushButton("开始批量处理")
+        self._start_btn.setObjectName("primary")
         self._start_btn.setMinimumHeight(36)
         self._start_btn.clicked.connect(self._start)
         buttons.addWidget(self._start_btn)
@@ -194,7 +205,7 @@ class BatchDialog(QDialog):
         try:
             lama_component.install_bundle(path)
         except Exception as exc:
-            QMessageBox.warning(self, "安装失败", str(exc))
+            self._lama_hint.setText(f"安装失败：{exc}")
             return
         self._lines_check.setChecked(True)
         self._refresh_lama_ui()
@@ -235,12 +246,7 @@ class BatchDialog(QDialog):
             self._output_edit.setText(path)
 
     def _set_running(self, running: bool) -> None:
-        for widget in (self._input_edit, self._output_edit, self._format_combo,
-                       self._mode_combo, self._dust_check, self._strength_combo,
-                       self._hairs_check, self._lines_check, self._outfmt_combo,
-                       self._quality_spin):
-            widget.setEnabled(not running)
-        self._btn_lama_install.setEnabled(not running)
+        self._fields.setEnabled(not running)
         if not running:
             self._refresh_lama_ui()
         self._start_btn.setEnabled(not running)
@@ -256,7 +262,7 @@ class BatchDialog(QDialog):
             if missing:
                 self._status.setText(f"有 {len(missing)} 个文件不存在。")
                 return
-        elif not input_dir.is_dir():
+        elif not self._input_edit.text().strip() or not input_dir.is_dir():
             self._status.setText("输入文件夹不存在。")
             return
         if not self._output_edit.text().strip():
