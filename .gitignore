@@ -55,6 +55,7 @@ scripts/*
 !scripts/lama_helper_entry.py
 !scripts/build_lama_component.sh
 !scripts/install_local_release.sh
+!scripts/bench_perf001.py
 
 # Local one-off investigations (maintained docs/scripts are tracked)
 docs/detector-ab-comparison.md
