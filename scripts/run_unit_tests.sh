@@ -38,6 +38,7 @@ for pattern in \
   test_medium_format_confidence.py \
   test_medium_format_gap_refinement.py \
   test_orientation_contract.py \
+  test_property_boundaries_corners.py \
   test_package_app.py \
   test_polaroid.py \
   test_property_hairs.py \

@@ -414,7 +414,25 @@ def find_boundaries(arr, expected_frames, size, mode="valley"):
     picks the strongest one within a moderate window around each theoretical
     boundary position.  Fallback to a narrow argmax window when no local
     peak is found nearby.
+
+    Degenerate frame counts are clamped so the result is always strictly
+    increasing, within ``[0, size]``, and of length ``ef + 1``: ``size <= 0``
+    returns ``[0]``, ``ef <= 0`` behaves as one frame, and ``ef > size``
+    behaves as ``size`` frames.  Callers that treat ``ef <= 0`` as
+    auto-detect never reach here with such values.
+
+    ``expected_frames`` must be finite (non-finite values raise
+    ``ValueError``); finite floats are truncated via ``int()``.  Search
+    windows are clamped to ``len(arr)``, so ``size`` may exceed the array
+    length (e.g. an empty array) without raising.
     """
+    if not math.isfinite(expected_frames):
+        raise ValueError(f"expected_frames must be finite, got {expected_frames!r}")
+    size = int(size)
+    if size <= 0:
+        return [0]
+    expected_frames = max(1, min(int(expected_frames), size))
+    arr_len = len(arr)
     pstep = size / expected_frames
     # Search half-window: ±25% of a frame distance (was ±45%)
     search_half = max(10, int(pstep * 0.25))
@@ -428,12 +446,15 @@ def find_boundaries(arr, expected_frames, size, mode="valley"):
 
     boundaries = [0]
     for f in range(1, expected_frames):
+        # Leave one slot per remaining frame (plus the closing ``size``) so
+        # late collisions cannot pile up on ``size - 1``.
+        hi_cap = size - (expected_frames - f)
         center = int(f * pstep)
         s0 = max(0, center - search_half)
-        s1 = min(size, center + search_half + 1)
+        s1 = min(size, arr_len, center + search_half + 1)
 
         if s1 <= s0:
-            boundaries.append(center)
+            boundaries.append(min(max(center, boundaries[-1] + 1), hi_cap))
             continue
 
         # 1) Local-peak matching: pick the strongest peak near the expected position
@@ -448,24 +469,24 @@ def find_boundaries(arr, expected_frames, size, mode="valley"):
                 key=lambda p: _local_contrast(arr, p, mode, radius=lc_radius)
                 * math.exp(-0.5 * ((p - center) / sigma) ** 2),
             )
-            boundary_pos = min(best_peak, size - 1)
+            boundary_pos = min(best_peak, hi_cap)
             if boundary_pos <= boundaries[-1]:
                 boundary_pos = boundaries[-1] + 1
-            boundaries.append(boundary_pos)
+            boundaries.append(min(boundary_pos, hi_cap))
             continue
 
         # 2) Narrow-window argmax fallback (was ±45%, now ±15% of pstep)
         fs0 = max(0, center - fallback_half)
-        fs1 = min(size, center + fallback_half + 1)
+        fs1 = min(size, arr_len, center + fallback_half + 1)
         if fs1 <= fs0:
-            boundaries.append(center)
+            boundaries.append(min(max(center, boundaries[-1] + 1), hi_cap))
             continue
         sub = arr[fs0:fs1]
         pos = int(np.argmax(sub)) if mode == "peak" else int(np.argmin(sub))
         boundary_pos = fs0 + pos
         if boundary_pos <= boundaries[-1]:
             boundary_pos = boundaries[-1] + 1
-        boundaries.append(min(boundary_pos, size - 1))
+        boundaries.append(min(boundary_pos, hi_cap))
 
     boundaries.append(size)
     return boundaries
@@ -1860,7 +1881,7 @@ def _auto_aspect_ratio(chosen_edges, long_edges, scan_size, cross_size):
     """Estimate the long/short aspect ratio from detected frames.
 
     Returns (resolved_ratio, raw_ratio). resolved_ratio snaps to the nearest
-    known format (1.0, 7/6, 5/4, 3/2) when within 8% relative deviation;
+    known format (1.0, 7/6, 5/4, 3/2) when within 12% relative deviation;
     otherwise equals raw_ratio. Falls back to (3/2, None) when geometry is
     degenerate.
     """
