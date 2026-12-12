@@ -105,17 +105,22 @@ class ZoomClampPropertyTests(unittest.TestCase):
         view = self._view()
         before = view._zoom
         device = QPointingDevice.primaryPointingDevice()
-        for value in values:
+        for step, value in enumerate(values):
             event = QNativeGestureEvent(
                 Qt.NativeGestureType.ZoomNativeGesture, device, 2,
                 QPointF(0, 0), QPointF(0, 0), QPointF(0, 0),
                 value, QPointF(0, 0))
             handled = view.event(event)
+            # Per-step pin: gesture handling was removed (0c17e9e), so
+            # every pinch step must leave _zoom untouched — a mid-sequence
+            # zoom that later returned to the start value would otherwise
+            # pass a final-state-only check.
+            self.assertEqual(view._zoom, before,
+                             f"pinch step {step} (value={value}) zoomed")
+            self.assertFalse(handled)
             self.assertGreaterEqual(view._zoom, MIN_ZOOM)
             self.assertLessEqual(view._zoom, MAX_ZOOM)
-        # Gesture handling was removed (0c17e9e): pinch never zooms here.
         self.assertEqual(view._zoom, before)
-        self.assertFalse(handled)
 
 
 class MinFrameSizePropertyTests(unittest.TestCase):

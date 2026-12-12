@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 _spec = importlib.util.spec_from_file_location(
@@ -119,16 +119,18 @@ class BatchScriptPropertyTests(unittest.TestCase):
     @settings(max_examples=40, deadline=None)
     def test_error_frames_review_gate(self, error, frames_present,
                                       allow_review, modes):
-        # With no frames and review allowed, core review analysis supplies
-        # frames; stubbed here. Without review, empty frames always fail.
+        # Sweep scope (mission invariant, 71fb7a9): a detection carries
+        # frames.  A low-confidence error is accepted only when review
+        # frames are allowed; without review it fails with zero outputs.
+        # The (no frames + error + allow_review) combination is NOT part
+        # of this sweep: production replaces the whole detection with
+        # stub review frames there (process_polaroid_batch.py:117-127),
+        # which is a different mechanism pinned by the named test below.
+        assume(frames_present)
         tmp, record, out_root = _run_process(
             (error, frames_present, allow_review, modes))
         with tmp:
-            accepted = frames_present and (error is None or allow_review)
-            accepted = accepted or (allow_review and not frames_present)
-            # The review fallback replaces an empty detection only when
-            # frames come back; with error=None and no frames + allow,
-            # review frames are accepted as well.
+            accepted = error is None or allow_review
             if accepted:
                 self.assertEqual(record["status"], "done",
                                  f"record={record}")
@@ -144,6 +146,31 @@ class BatchScriptPropertyTests(unittest.TestCase):
                     self.assertEqual(record["modes"][mode], [])
                 jpgs = [p for p in out_root.rglob("*.jpg")]
                 self.assertEqual(jpgs, [])
+
+    def test_empty_detection_with_error_is_replaced_by_review_frames(self):
+        # Named pin for the combination carved out of the sweep above:
+        # no frames + error + allow_review.  Production discards the
+        # empty detection wholesale and substitutes core review frames
+        # (process_polaroid_batch.py:117-127), clearing the error — so
+        # outputs come from the review frames, not from accepting the
+        # errored detection itself.  Without allow_review the same input
+        # fails with zero outputs.
+        for allow_review in (True, False):
+            tmp, record, out_root = _run_process(
+                ("low confidence", False, allow_review, {"photo", "card"}))
+            with tmp:
+                if allow_review:
+                    self.assertEqual(record["status"], "done")
+                    for mode in ("photo", "card"):
+                        entries = record["modes"][mode]
+                        self.assertEqual(len(entries), 1)
+                        final = out_root / MODES[mode] / entries[0]["file"]
+                        self.assertTrue(final.is_file())
+                else:
+                    self.assertEqual(record["status"], "failed")
+                    self.assertTrue(record["errors"])
+                    self.assertEqual(
+                        [p for p in out_root.rglob("*.jpg")], [])
 
 
 class BatchDirCreationPropertyTests(unittest.TestCase):
