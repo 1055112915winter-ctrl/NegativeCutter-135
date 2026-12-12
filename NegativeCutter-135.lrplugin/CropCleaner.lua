@@ -55,10 +55,22 @@ function CropCleaner.cleanFrames(frames, sourceWidth, sourceHeight, filmType)
     frame.left = frame.left or 0
     frame.right = frame.right or sw
 
-    frame.relativeTop = math.min(1.0, (frame.relativeTop or 0.0) + inset)
-    frame.relativeBottom = math.max(0.0, (frame.relativeBottom or 1.0) - inset)
-    frame.relativeLeft = math.min(1.0, (frame.relativeLeft or 0.0) + inset)
-    frame.relativeRight = math.max(0.0, (frame.relativeRight or 1.0) - inset)
+    -- 上游坐标可能反转、零面积、超界或非有限：先清洗为有限值并双侧钳制
+    -- 到 [0,1]，再做内收；inset 本身只朝内收，负坐标会原样存活。
+    local function finite(value, fallback)
+      if type(value) ~= "number" or value ~= value or math.abs(value) == math.huge then
+        return fallback
+      end
+      return value
+    end
+    local function clamp01(value)
+      return math.max(0.0, math.min(1.0, value))
+    end
+
+    frame.relativeTop = clamp01(finite(frame.relativeTop, 0.0) + inset)
+    frame.relativeBottom = clamp01(finite(frame.relativeBottom, 1.0) - inset)
+    frame.relativeLeft = clamp01(finite(frame.relativeLeft, 0.0) + inset)
+    frame.relativeRight = clamp01(finite(frame.relativeRight, 1.0) - inset)
 
     -- 防止内收过度导致坐标反转，保持至少 1% 的有效区域
     if frame.relativeTop >= frame.relativeBottom then

@@ -114,6 +114,13 @@ class TestCommandContractTests(unittest.TestCase):
             self.assertIn(name, source)
             self.assertTrue((ROOT / "NegativeCutter-135.lrplugin/tests" / name).is_file())
 
+    def test_property_crop_lua_is_in_gate(self):
+        source = (ROOT / "scripts/run_unit_tests.sh").read_text()
+        self.assertIn("test_property_crop.lua", source)
+        self.assertTrue(
+            (ROOT / "NegativeCutter-135.lrplugin/tests/test_property_crop.lua").is_file()
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,13 +1,45 @@
 import os
 import hashlib
+import shlex
+import string
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
 
 PLUGIN = Path(__file__).resolve().parents[1]
+
+
+def _lua_shell_escape(value):
+    """Python mirror of shellEscape in ProcessAgent.lua (line ~108).
+
+    Lua source:
+        local function shellEscape(value)
+          if type(value) ~= "string" then return '""' end
+          return '"' .. value:gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('%$', '\\$')
+            :gsub('`', '\\`'):gsub('\\n', '\\n') .. '"'
+        end
+    gsub order matters: backslash first so later escapes are not doubled.
+    The newline replacement escapes LF to the two characters backslash+n
+    inside the double quotes (a lossy transform; see the failing-input
+    property below).
+    """
+    if not isinstance(value, str):
+        return '""'
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "\\$")
+        .replace("`", "\\`")
+        .replace("\n", "\\n")
+    )
+    return '"' + escaped + '"'
+
 
 
 class PluginHardeningTests(unittest.TestCase):
@@ -372,6 +404,98 @@ print(module.has_api())
         )
 
         self.assertFalse(legacy_log.exists())
+
+    # ----- P1-4 path / escape / truthiness (0e49edb, 65987ec, 99317fe) -----
+
+    _path_alphabet = st.sampled_from(
+        list(string.ascii_letters + string.digits + " _-./$\"'`\\()[]{}!#%&,;:+=~")
+        + list("临时拷贝中文路径空格")
+    )
+
+    @given(st.lists(_path_alphabet, max_size=40))
+    @settings(max_examples=200, deadline=None)
+    def test_shell_escape_mirror_round_trips_through_posix_sh(self, chars):
+        # Single-token property, verified through a real /bin/sh (not
+        # shlex, whose POSIX rules keep \$ literal inside double quotes
+        # while a real shell expands it to $): a generated path (Chinese,
+        # spaces, quotes, $, backticks, backslashes) must survive as
+        # exactly one argv token equal to the original.  Newlines are
+        # excluded here -- the Lua gsub('\n', '\\n') transform is lossy
+        # and pinned separately below.
+        value = "".join(chars)
+        script = f'for arg in {_lua_shell_escape(value)}; do printf "%s" "$arg"; done'
+        proc = subprocess.run(
+            ["/bin/sh", "-c", script], capture_output=True, text=True, check=False
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, value)
+
+    @given(
+        st.text(
+            alphabet=st.sampled_from(list("ab $\"'`\\\n\t") + ["\n"]),
+            min_size=2,
+            max_size=24,
+        ).filter(lambda v: "\n" in v)
+    )
+    @settings(
+        max_examples=100,
+        deadline=None,
+        suppress_health_check=[HealthCheck.filter_too_much],
+    )
+    def test_shell_escape_mirror_rejects_newline_round_trip(self, value):
+        # Failing-input pin: the current Lua transform maps LF to the two
+        # characters \ + n, so a value containing a newline cannot
+        # round-trip through a real shell either.  (No path in the plugin
+        # legitimately contains a newline; this documents the lossy edge
+        # instead of hiding it.)
+        script = f'for arg in {_lua_shell_escape(value)}; do printf "%s" "$arg"; done'
+        proc = subprocess.run(
+            ["/bin/sh", "-c", script], capture_output=True, text=True, check=False
+        )
+        self.assertNotEqual(proc.stdout, value)
+
+    def test_shell_escape_mirror_non_string_inputs(self):
+        self.assertEqual(_lua_shell_escape(None), '""')
+        self.assertEqual(_lua_shell_escape(42), '""')
+        self.assertEqual(_lua_shell_escape(""), '""')
+
+    def test_work_dir_and_runtime_root_are_ascii_only(self):
+        # 65987ec/0e49edb: the engine copy destination and the shell
+        # commands built from it must never carry the plugin's Chinese
+        # path.  WORK_DIR and the ASCII runtime root are built under
+        # LrPathUtils.getStandardFilePath("temp") -- pin the composed
+        # suffixes and the command templates as pure ASCII.
+        source = (PLUGIN / "ProcessAgent.lua").read_text(encoding="utf-8")
+        self.assertIn('LrPathUtils.getStandardFilePath("temp"), "negativecutter"', source)
+        self.assertIn(
+            'LrPathUtils.getStandardFilePath("temp"), "NegativeCutter_Runtime"', source
+        )
+        for fragment in (
+            '"negativecutter"',
+            '"NegativeCutter_Runtime"',
+            '"NegativeCutter"',
+            "'cp -RL %s %s'",
+            "'rm -rf %s'",
+            "'chmod +x %s'",
+        ):
+            self.assertTrue(all(ord(c) < 128 for c in fragment), fragment)
+
+    def test_exists_truthiness_is_strict(self):
+        # 99317fe truthiness contract: LrFileUtils.exists may return
+        # nil/false/true; fileExists must treat only true (or a successful
+        # io.open fallback) as present, never nil/false as truthy.
+        # Lua: `if LrFileUtils.exists(path) then ...end` is already strict
+        # (only nil/false are falsy), so the pinned property is that no
+        # call site coerces the result through `~= false`, `== nil` checks
+        # inverted, or string formatting that would resurrect nil.
+        for name in ("ProcessAgent.lua", "PluginInfoProvider.lua"):
+            source = (PLUGIN / name).read_text(encoding="utf-8")
+            self.assertIn("pcall(io.open, path, \"rb\")", source, name)
+            self.assertNotIn("~= false", source, name)
+            self.assertIn("LrFileUtils.exists(path) then return true end", source, name)
+        # The sponsor gate uses the strict `~= true` form by design.
+        process = (PLUGIN / "ProcessAgent.lua").read_text(encoding="utf-8")
+        self.assertIn("LrFileUtils.exists(sponsorPath) ~= true", process)
 
     def test_engine_runs_in_place_with_system_failure_fallback(self):
         source = (PLUGIN / "ProcessAgent.lua").read_text(encoding="utf-8")

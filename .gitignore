@@ -86,6 +86,7 @@ NegativeCutter-135.lrplugin/tests/*
 !NegativeCutter-135.lrplugin/tests/test_recognition_progress.lua
 !NegativeCutter-135.lrplugin/tests/test_error_center.lua
 !NegativeCutter-135.lrplugin/tests/test_direction_align_fourway.lua
+!NegativeCutter-135.lrplugin/tests/test_property_crop.lua
 NegativeCutter-135.lrplugin/scripts/
 NegativeCutter-135.lrplugin/CLAUDE.md
 NegativeCutter-135.lrplugin/debug_visualize.py
