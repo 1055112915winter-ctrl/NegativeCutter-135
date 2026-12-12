@@ -17,7 +17,8 @@ def build_stylesheet(dark=True) -> str:
     BORDER_HOVER = theme.BORDER_HOVER if dark else "#dce7f6"
     BTN_SAND_BG, BTN_SAND_TEXT = PANEL_BG, TEXT_PRIMARY
     BTN_BRAND_TEXT = theme.BTN_BRAND_TEXT
-    FOCUS, CANVAS_BG = theme.FOCUS, theme.CANVAS_BG
+    FOCUS = theme.FOCUS
+    CANVAS_BG = theme.CANVAS_BG if dark else theme.CANVAS_BG_LIGHT
     return f"""
     QMainWindow {{
         background-color: {PAGE_BG};

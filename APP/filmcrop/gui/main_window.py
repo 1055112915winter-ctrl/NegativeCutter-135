@@ -40,6 +40,7 @@ from PyQt6.QtWidgets import (
 
 from filmcrop.gui.frame_item import MIN_FRAME_SIZE
 from filmcrop.gui.image_view import ImageView
+from filmcrop.gui.filmstrip_overlay import FilmstripOverlay
 from filmcrop.gui.export_dialog import ExportDialog
 from filmcrop.gui.logo import create_app_icon
 from filmcrop import __version__
@@ -184,7 +185,7 @@ class MainWindow(QMainWindow):
         self._frame_list.currentRowChanged.connect(self._on_frame_selected)
         self._image_view.frame_selected.connect(self._frame_list.setCurrentRow)
         self._frame_list.itemDoubleClicked.connect(lambda _: self._focus(self._frame_list.currentRow()))
-        stage.addWidget(self._frame_list)
+        self._filmstrip_overlay = FilmstripOverlay(self._frame_list, self._image_view)
         self._splitter.addWidget(workspace)
         self._splitter.setStretchFactor(0, 1)
 

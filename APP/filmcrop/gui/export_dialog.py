@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PyQt6.QtCore import QEasingCurve, QRectF, QSettings, Qt, QVariantAnimation
+from PyQt6.QtCore import QEasingCurve, QRectF, QSettings, Qt, QTimer, QVariantAnimation
 from PyQt6.QtGui import QPainter, QPen
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -46,7 +46,24 @@ class QualitySlider(QSlider):
         self._motion.setDuration(96)
         self._motion.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._motion.valueChanged.connect(self._paint_value)
+        self._motion.finished.connect(self._finish)
+        self._catchup = QTimer(self)
+        self._catchup.setInterval(16)
+        self._catchup.setSingleShot(False)
+        self._catchup.timeout.connect(self._catchup_step)
         self.valueChanged.connect(self._animate)
+
+    def _finish(self):
+        self._catchup.stop()
+        self._paint_value(float(self.value()))
+
+    def _catchup_step(self):
+        target = float(self.value())
+        if abs(target - self.display_value) < 1:
+            self._catchup.stop()
+            self._paint_value(target)
+            return
+        self._paint_value(self.display_value + (target - self.display_value) * 0.6)
 
     def _paint_value(self, value):
         self.display_value = value
@@ -61,6 +78,7 @@ class QualitySlider(QSlider):
         self._motion.setStartValue(float(self.display_value))
         self._motion.setEndValue(float(value))
         self._motion.start()
+        self._catchup.start()
 
     def _seek(self, event):
         fraction = (event.position().x() - 12) / (self.width() - 24)

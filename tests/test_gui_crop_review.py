@@ -68,3 +68,19 @@ class CropReview(unittest.TestCase):
         v = w._image_view
         rect = v.mapFromScene(v.sceneRect()).boundingRect()
         self.assertTrue(v.viewport().rect().contains(rect), (v.viewport().rect(), rect))
+
+    def test_filmstrip_overlays_without_shrinking_canvas(self):
+        w = self.win
+        w.resize(1000, 720)
+        w.show()
+        self.app.processEvents()
+        canvas_before = w._image_view.viewport().rect()
+        overlay = w._filmstrip_overlay
+        self.assertTrue(w._frame_list.isVisible())
+        self.assertEqual(overlay.parent(), w._image_view.viewport())
+        w._frame_list.setVisible(True)
+        self.app.processEvents()
+        canvas_after = w._image_view.viewport().rect()
+        self.assertEqual(canvas_before, canvas_after)
+        self.assertGreater(overlay.geometry().top(), canvas_after.height() // 2)
+        self.assertEqual(overlay.geometry().bottom(), canvas_after.height() - 1 - 12)
