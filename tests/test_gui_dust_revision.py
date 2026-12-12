@@ -127,3 +127,18 @@ class DustRevisionTests(unittest.TestCase):
             assert not w._canvas._dust_items and not w._canvas._stripe_items
         finally:
             w.close()
+
+    def test_canvas_background_follows_appearance(self):
+        from PyQt6.QtGui import QColor
+        from shared_ui import install_theme
+
+        w = DustWindow()
+        try:
+            theme = install_theme(self.app, w)
+            theme.actions["light"].trigger()
+            theme.sync(Qt.ColorScheme.Dark)
+            assert w._canvas.backgroundBrush().color() == QColor("#eceff2")
+            theme.actions["dark"].trigger()
+            assert w._canvas.backgroundBrush().color() == QColor("#050708")
+        finally:
+            w.close()

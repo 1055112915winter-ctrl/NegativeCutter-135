@@ -76,6 +76,10 @@ class Appearance(QObject):
         )
         self.clear_animations()
         self.app.setStyleSheet(build_stylesheet(dark=self.dark))
+        for canvas in self.parent().findChildren(object):
+            setter = getattr(canvas, "set_background_dark", None)
+            if callable(setter):
+                setter(self.dark)
 
     def clear_animations(self):
         for group in (self.effects, self.waves):

@@ -4,7 +4,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView
 
-from shared_ui.theme import CANVAS_BG
+from shared_ui.theme import CANVAS_BG, CANVAS_BG_LIGHT
 
 
 class DustSpotItem(QGraphicsEllipseItem):
@@ -67,7 +67,7 @@ class DustCanvas(QGraphicsView):
         super().__init__(parent)
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
-        self.setBackgroundBrush(QBrush(QColor(CANVAS_BG)))
+        self.set_background_dark(True)
         self.setRenderHints(QPainter.RenderHint.SmoothPixmapTransform)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
@@ -76,6 +76,9 @@ class DustCanvas(QGraphicsView):
         self._dust_items = []
         self._stripe_items = []
         self._image_size = (0, 0)
+
+    def set_background_dark(self, dark: bool):
+        self.setBackgroundBrush(QBrush(QColor(CANVAS_BG if dark else CANVAS_BG_LIGHT)))
 
     def image_size(self) -> tuple[int, int]:
         return self._image_size

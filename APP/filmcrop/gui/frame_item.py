@@ -191,6 +191,8 @@ class DraggableFrameItem(QGraphicsPolygonItem):
             "move": (0,1,2,3),
         }[self._drag_edge]
         points = [list(p) for p in self._drag_start_frame[self._quad_key]]
+        if self.scene() is None:
+            return
         bounds = self.scene().sceneRect()
         for axis, delta, limit in ((0, dx, bounds.width()), (1, dy, bounds.height())):
             values = [points[i][axis] for i in indices]
@@ -223,6 +225,9 @@ class DraggableFrameItem(QGraphicsPolygonItem):
 
         if self._drag_edge == "move":
             start = self._drag_start_values
+            if self.scene() is None:
+                event.accept()
+                return
             bounds = self.scene().sceneRect()
             dx = max(-start["left"], min(dx, int(bounds.width()) - start["right"]))
             dy = max(-start["top"], min(dy, int(bounds.height()) - start["bottom"]))
@@ -234,11 +239,12 @@ class DraggableFrameItem(QGraphicsPolygonItem):
             event.accept()
             return
 
+        scene = self.scene()
         _EDGE_LIMITS = {
             "top": ("top", dy, 0, lambda: self._frame["bottom"] - MIN_FRAME_SIZE),
-            "bottom": ("bottom", dy, lambda: self._frame["top"] + MIN_FRAME_SIZE, lambda: int(self.scene().sceneRect().height())),
+            "bottom": ("bottom", dy, lambda: self._frame["top"] + MIN_FRAME_SIZE, lambda: int(scene.sceneRect().height()) if scene is not None else None),
             "left": ("left", dx, 0, lambda: self._frame["right"] - MIN_FRAME_SIZE),
-            "right": ("right", dx, lambda: self._frame["left"] + MIN_FRAME_SIZE, lambda: int(self.scene().sceneRect().width())),
+            "right": ("right", dx, lambda: self._frame["left"] + MIN_FRAME_SIZE, lambda: int(scene.sceneRect().width()) if scene is not None else None),
         }
         corner_map = {
             "tl": ("top", "left"),

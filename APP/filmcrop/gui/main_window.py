@@ -871,7 +871,7 @@ class MainWindow(QMainWindow):
         for control in (self._overview, self._single, self._preview_btn, self._restore):
             control.setEnabled(has)
         self._overview.setChecked(self._image_view._focused_idx < 0)
-        self._frame_list.setVisible(has)
+        self._filmstrip_overlay.set_bar_visible(has)
         self._image_view._fit_timer.start(0)
         self._btn_export_json.setEnabled(has)
         self._btn_export_xmp.setEnabled(has)

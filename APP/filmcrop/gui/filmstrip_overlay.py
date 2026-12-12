@@ -21,7 +21,15 @@ class FilmstripOverlay(QWidget):
         )
         self.setFixedHeight(bar.height() + 16)
         self._canvas.installEventFilter(self)
+        bar.installEventFilter(self)
         self.sync()
+
+    def set_bar_visible(self, visible):
+        self._bar.setVisible(visible)
+        self.setVisible(visible)
+        if visible:
+            self.sync()
+            self.raise_()
 
     def sync(self):
         viewport = self._canvas.viewport()
@@ -41,5 +49,9 @@ class FilmstripOverlay(QWidget):
             QEvent.Type.Resize,
             QEvent.Type.Show,
         ):
-            self.sync()
+            if self._bar.isVisible():
+                self.setVisible(True)
+                self.sync()
+        elif obj is self._bar and event.type() == QEvent.Type.Hide:
+            self.setVisible(False)
         return super().eventFilter(obj, event)
