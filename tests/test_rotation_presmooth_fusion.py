@@ -9,7 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from negativecutter_core.detector import (
+    _estimate_rotation_from_projections,
     _rotation_presmooth_band_projections,
+    analyze_image_120,
     estimate_rotation_with_diagnostics,
 )
 from negativecutter_core.rotation import evaluate_rotation_offsets
@@ -240,6 +242,91 @@ class RotationPresmoothFusionTests(unittest.TestCase):
             reference_2d_presmooth(arr, 401, True), 6, 4000, 600, True, "peak"
         )
         self.assertIsInstance(estimate.angle, float)
+
+    def test_production_functions_direct_paired_comparison(self):
+        # Review P2-2: pair the *production* fused path
+        # (_rotation_presmooth_band_projections ->
+        # _estimate_rotation_from_projections) directly against the
+        # reference 2D path through the production 2D estimator
+        # (estimate_rotation_with_diagnostics), so a drift in the shared
+        # helper's /255, dy, or window口径 fails here even if the mirrored
+        # estimate_from_projections above were kept in sync by hand.
+        cases = [
+            ((471, 5341), 6, 15, "peak", True),
+            ((471, 5341), 6, 15, "valley", False),
+            ((471, 5341), 12, 401, "peak", True),
+            ((5341, 471), 6, 15, "peak", True),
+        ]
+        for shape, nf, kern, mode, bright in cases:
+            arr = synthetic_strip(shape, nf, 0.02, seed=4, bright_gaps=bright)
+            horiz = shape[1] >= shape[0]
+            scan = shape[1] if horiz else shape[0]
+            cross = shape[0] if horiz else shape[1]
+            with self.subTest(shape=shape, nf=nf, kern=kern, mode=mode):
+                reference = estimate_rotation_with_diagnostics(
+                    reference_2d_presmooth(arr, kern, horiz),
+                    nf,
+                    shape[1],
+                    shape[0],
+                    horiz,
+                    mode,
+                )
+                fused = _estimate_rotation_from_projections(
+                    _rotation_presmooth_band_projections(arr, kern, horiz),
+                    nf,
+                    scan,
+                    cross,
+                    mode,
+                )
+                self.assertEqual(fused.sample_count, reference.sample_count)
+                self.assertEqual(fused.median_offset, reference.median_offset)
+                self.assertEqual(fused.angle, reference.angle)
+                self.assertEqual(fused.candidate_angle, reference.candidate_angle)
+                self.assertEqual(fused.rejection_reason, reference.rejection_reason)
+                if reference.rejection_reason != "inconsistent_offsets":
+                    self.assertEqual(fused.offset_range, reference.offset_range)
+
+    def test_kernel_clamp_path_reaches_bounded_semantics(self):
+        # Review P2-1 helper-level touch: the production site odd-ifies the
+        # kernel then clamps it to scan_size (scan if odd else scan-1).
+        # Mirror that exact arithmetic here and drive the fused helper
+        # with the clamped kernel on degenerate scans.  Bounded semantic
+        # difference vs the former 2D path: the old cumsum with k>scan
+        # still emitted a scan-length result (extremely wide smoothing);
+        # after clamping, k = scan (odd) preserves length.  Reachable only
+        # when scan < 15 or a single gap spans the full width; gates still
+        # guard the angle, so cropAngle stays 0.0 in the rejected regime.
+        def production_clamp(kern, scan):
+            if kern % 2 == 0:
+                kern += 1
+            return min(kern, scan if scan % 2 == 1 else scan - 1)
+
+        arr = synthetic_strip((471, 42802), 6, 0.02, seed=5, bright_gaps=True)
+        for kern, scan in [(401, 13), (15, 14), (401, 4000)]:
+            clamped = production_clamp(kern, scan)
+            with self.subTest(kern=kern, scan=scan, clamped=clamped):
+                self.assertLessEqual(clamped, scan)
+                if scan % 2 == 0:
+                    self.assertLessEqual(clamped, scan - 1)
+                projs = _rotation_presmooth_band_projections(
+                    arr[:, :scan], clamped, True
+                )
+                self.assertEqual([p.size for p in projs], [scan, scan])
+                self.assertTrue(all(p.dtype == np.float64 for p in projs))
+
+    def test_tiny_cross_axis_falls_back_without_raising(self):
+        # Review P2-1 production-level touch: cross_size < 10 must take the
+        # plain-estimator fallback (which itself returns an empty rejection
+        # below cross 10) and complete analyze_image_120 with angle 0.0.
+        from PIL import Image
+        import tempfile
+
+        tiny = synthetic_strip((9, 120), 6, 0.02, seed=6, bright_gaps=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "tiny.png")
+            Image.fromarray(tiny).save(path)
+            result = analyze_image_120(path)
+        self.assertEqual(result["cropAngle"], 0.0)
 
 
 if __name__ == "__main__":

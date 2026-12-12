@@ -3115,7 +3115,12 @@ def analyze_image_120(
     # without materialising the smoothed 2D image (see
     # _rotation_presmooth_band_projections).  Fallback (kernel disabled or
     # under-resolved cross axis) keeps the plain-projection estimator,
-    # matching the former rot_input = orig_arr behaviour.
+    # matching the former rot_input = orig_arr behaviour.  The kernel is
+    # clamped to the scan length below: the former 2D cumsum with k > scan
+    # still emitted a scan-length result (extremely wide smoothing), while
+    # the clamped k = scan (odd) preserves length with one fewer tap —
+    # a bounded difference reachable only when scan < 15 or a single gap
+    # spans the full width, still guarded by the five safety gates.
     gap_widths = [re - le for le, re in orig_edges if re > le]
     if gap_widths:
         rot_kernel = max(15, int(round(float(np.median(gap_widths)))))
