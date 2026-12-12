@@ -62,15 +62,19 @@ def _to_gray(arr: np.ndarray) -> np.ndarray:
 
 
 def _order_corners(pts: np.ndarray) -> np.ndarray:
-    """Order 4 points as top-left, top-right, bottom-right, bottom-left."""
+    """Order 4 points as top-left, top-right, bottom-right, bottom-left.
+
+    Points are sorted by polar angle around their centroid (cyclic order)
+    and rotated to start at the minimum-(x+y) point, so every input point
+    appears exactly once even near 45 degrees, where independent
+    sum/difference extrema can collide on the same corner.
+    """
     pts = np.asarray(pts, dtype=np.float64).reshape(4, 2)
-    s = pts.sum(axis=1)
-    d = np.diff(pts, axis=1).ravel()
-    tl = pts[np.argmin(s)]
-    br = pts[np.argmax(s)]
-    tr = pts[np.argmin(d)]
-    bl = pts[np.argmax(d)]
-    return np.array([tl, tr, br, bl], dtype=np.float64)
+    centre = pts.mean(axis=0)
+    angles = np.arctan2(pts[:, 1] - centre[1], pts[:, 0] - centre[0])
+    ordered = pts[np.argsort(angles, kind="stable")]
+    start = int(np.argmin(ordered.sum(axis=1)))
+    return np.roll(ordered, -start, axis=0).astype(np.float64)
 
 
 def _quad_from_contour(cnt: np.ndarray) -> np.ndarray | None:
