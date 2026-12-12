@@ -80,12 +80,17 @@ class DustCanvas(QGraphicsView):
     def image_size(self) -> tuple[int, int]:
         return self._image_size
 
-    def set_image(self, array) -> None:
+    def show_layers(self, repaired, marks):
+        self._pixmap_item.setPixmap(self._after if repaired else self._before)
+        for item in self._dust_items + self._stripe_items:
+            item.setVisible(marks and not repaired)
+
+    def display_image(self, array):
         import numpy as np
 
         arr = np.asarray(array)
         if arr.dtype != np.uint8:
-            peak = float(arr.max()) if arr.size else 0.0
+            peak = self._peak
             arr = (arr.astype(np.float32) / (peak or 1.0) * 255.0).clip(0, 255).astype(np.uint8)
         if arr.ndim == 2:
             height, width = arr.shape
@@ -94,10 +99,17 @@ class DustCanvas(QGraphicsView):
             height, width, _ = arr.shape
             rgba = np.ascontiguousarray(arr[:, :, :3])
             image = QImage(rgba.data, width, height, width * 3, QImage.Format.Format_RGB888)
+        return image.copy()
+
+    def set_image(self, array) -> None:
+        self._peak = float(array.max())
+        self._before = QPixmap.fromImage(self.display_image(array))
+        self._after = None
         self._scene.clear()
         self._dust_items = []
         self._stripe_items = []
-        self._pixmap_item = self._scene.addPixmap(QPixmap.fromImage(image.copy()))
+        self._pixmap_item = self._scene.addPixmap(self._before)
+        width, height = self._before.width(), self._before.height()
         self._image_size = (width, height)
         self._scene.setSceneRect(0, 0, width, height)
         self.reset_zoom()

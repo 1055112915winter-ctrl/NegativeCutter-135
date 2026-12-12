@@ -216,6 +216,52 @@ def validate_xmp(xmp_string: str) -> tuple[bool, str]:
     return True, "XMP structure looks valid"
 
 
+def render_instant(source_array: np.ndarray, frame: dict, crop_target: str) -> np.ndarray | None:
+    """Rectify and orient an instant frame for both review and output."""
+    from negativecutter_core.polaroid import (
+        best_border_rotation,
+        card_border_rotation,
+        quad_output_size,
+        rectify_card,
+        rectify_points,
+    )
+
+    target = str(frame.get("cropTarget", crop_target)).strip().lower()
+    if target not in ("card", "photo"):
+        raise ValueError(f"unknown polaroid crop target: {target!r}")
+    quad = frame.get("photoBox") if target == "photo" else frame.get("corners")
+    if not quad:
+        # A requested borderless crop is impossible without a photo quad.
+        return None
+    quad = np.asarray(quad, dtype=np.float64)
+    if quad.shape != (4, 2) or not np.isfinite(quad).all():
+        raise ValueError("invalid polaroid corner metadata")
+    edges = np.linalg.norm(np.roll(quad, -1, axis=0) - quad, axis=1)
+    out_w = int(round(max(edges[0], edges[2])))
+    out_h = int(round(max(edges[1], edges[3])))
+    if out_w < 2 or out_h < 2:
+        return None
+    instant_array = rectify_card(source_array, quad, out_w, out_h)
+    card_quad = np.asarray(frame["corners"], dtype=np.float64)
+    card_w, card_h = quad_output_size(card_quad)
+    photo_in_card = rectify_points(
+        frame["photoBox"], card_quad, card_w, card_h) \
+        if frame.get("photoBox") else None
+    if target == "card":
+        probe_card = instant_array
+    else:
+        probe_h = 480
+        probe_w = max(2, int(round(probe_h * card_w / max(card_h, 1))))
+        probe_card = rectify_card(source_array, card_quad, probe_w, probe_h)
+    rotation = (best_border_rotation(probe_card, photo_in_card,
+                                     card_h, card_w)
+                if photo_in_card is not None
+                else card_border_rotation(probe_card))
+    if rotation:
+        instant_array = np.rot90(instant_array, rotation)
+    return instant_array
+
+
 def crop_and_save(
     image_path: str,
     frames: list,
@@ -288,47 +334,10 @@ def crop_and_save(
 
             instant_array = None
             if frame.get("corners"):
-                from negativecutter_core.polaroid import (
-                    best_border_rotation,
-                    quad_output_size,
-                    rectify_card,
-                    rectify_points,
-                )
-
-                target = str(frame.get("cropTarget", crop_target)).strip().lower()
-                if target not in ("card", "photo"):
-                    raise ValueError(f"unknown polaroid crop target: {target!r}")
-                quad = frame.get("photoBox") if target == "photo" else frame.get("corners")
-                if not quad:
-                    # A requested borderless crop is impossible without a photo quad.
+                source_array = tiff_array if tiff_array is not None else np.asarray(img)
+                instant_array = render_instant(source_array, frame, crop_target)
+                if instant_array is None:
                     continue
-                quad = np.asarray(quad, dtype=np.float64)
-                if quad.shape != (4, 2) or not np.isfinite(quad).all():
-                    raise ValueError("invalid polaroid corner metadata")
-                edges = np.linalg.norm(np.roll(quad, -1, axis=0) - quad, axis=1)
-                out_w = int(round(max(edges[0], edges[2])))
-                out_h = int(round(max(edges[1], edges[3])))
-                if out_w < 2 or out_h < 2:
-                    continue
-                source_array = tiff_array if tiff_array is not None else np.array(img)
-                instant_array = rectify_card(source_array, quad, out_w, out_h)
-                card_quad = np.asarray(frame["corners"], dtype=np.float64)
-                card_w, card_h = quad_output_size(card_quad)
-                photo_in_card = rectify_points(
-                    frame["photoBox"], card_quad, card_w, card_h) \
-                    if frame.get("photoBox") else None
-                if target == "card":
-                    probe_card = instant_array
-                else:
-                    probe_h = 480
-                    probe_w = max(2, int(round(probe_h * card_w / max(card_h, 1))))
-                    probe_card = rectify_card(source_array, card_quad, probe_w, probe_h)
-                rotation = (best_border_rotation(probe_card, photo_in_card,
-                                                 card_h, card_w)
-                            if photo_in_card is not None
-                            else card_border_rotation(probe_card))
-                if rotation:
-                    instant_array = np.rot90(instant_array, rotation)
 
             if tiff_array is not None:
                 from filmcrop._vendor import tifffile

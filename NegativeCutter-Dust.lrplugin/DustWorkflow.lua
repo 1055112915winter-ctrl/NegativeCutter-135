@@ -15,9 +15,9 @@ local LrView = import 'LrView'
 local DustAgent = dofile(LrPathUtils.child(_PLUGIN.path, "DustAgent.lua"))
 
 local SENSITIVITY = {
-  { title = "保守", value = 15 },
+  { title = "低", value = 15 },
   { title = "标准", value = 30 },
-  { title = "强力", value = 45 },
+  { title = "高", value = 45 },
 }
 
 local function chooseOptions(photoCount)
@@ -38,19 +38,17 @@ local function chooseOptions(photoCount)
       contents = f:column {
         bind_to_object = props,
         spacing = f:control_spacing(),
-        f:static_text { title = string.format("将为 %d 张照片生成修复 TIFF 副本（原图不变）", photoCount) },
-        f:checkbox { title = "去除尘点", value = bind "removeDust" },
-        f:checkbox { title = "去除竖条纹", value = bind "removeStripes" },
         f:row {
-          f:static_text { title = "灵敏度:", width = 70 },
+          f:static_text { title = "检测范围", width = 70 },
+          f:checkbox { title = "去除尘点", value = bind "removeDust" },
+          f:checkbox { title = "去除竖条纹", value = bind "removeStripes" },
+        },
+        f:row {
+          f:static_text { title = "灵敏度", width = 70 },
           f:popup_menu { value = bind "sensitivityIndex", items = items, width_in_chars = 12 },
         },
         f:static_text {
-          title = "输出为原图旁的 _NC除尘.tif；同名文件已存在时会追加序号。",
-          font = "<system/small>",
-        },
-        f:static_text {
-          title = "本插件按上面的选项批量修复；需要逐点预览、点击排除误检时，请用 NegativeCutter Dust 独立 App。",
+          title = string.format("已选 %d 张 · 在原图旁生成 _NC除尘.tif 副本，同名自动编号", photoCount),
           font = "<system/small>",
         },
       },
@@ -102,20 +100,26 @@ local function present(stats)
   local body = string.format("已导入 %d 个修复 TIFF：检出尘点 %d 处，竖条纹 %d 条",
     stats.repaired, stats.spotCount, stats.stripeBands)
   if stats.canceled then
-    body = body .. "\n已在处理下一张前取消，已完成的修复 TIFF 不会回滚。"
+    body = body .. "\n已取消后续处理，已生成的副本会保留。"
   end
   if #stats.errors > 0 then
     body = body .. "\n失败 " .. #stats.errors .. " 张：\n• " .. table.concat(stats.errors, "\n• ")
   end
   local style = (#stats.errors > 0 and stats.repaired == 0) and "critical" or "info"
-  LrDialogs.message("NegativeCutter - 除尘完成", body, style)
+  local outcome = "修复完成"
+  if stats.canceled then
+    outcome = "已取消"
+  elseif #stats.errors > 0 then
+    outcome = stats.repaired == 0 and "修复失败" or "部分失败"
+  end
+  LrDialogs.message("NegativeCutter - " .. outcome, body, style)
 end
 
 LrTasks.startAsyncTask(function()
   local catalog = LrApplication.activeCatalog()
   local photos = catalog:getTargetPhotos()
   if not photos or #photos == 0 then
-    LrDialogs.message("NegativeCutter", "请先选择要处理扫描照片。", "info")
+    LrDialogs.message("NegativeCutter", "请先选择要修复的扫描照片。", "info")
     return
   end
 

@@ -1,10 +1,10 @@
 """
 NegativeCutter image viewer built on QGraphicsView + QGraphicsScene.
-Dark canvas, metallic frame overlays, zoom + pan + drag.
+Fit, zoom, pan and edit source-coordinate overlays.
 """
 
-from PyQt6.QtCore import Qt, QRectF
-from PyQt6.QtGui import QImage, QPixmap, QColor
+from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QTimer
+from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import (
     QGraphicsView,
     QGraphicsScene,
@@ -19,7 +19,7 @@ import numpy as np
 from PIL import Image
 
 from filmcrop.gui.frame_item import DraggableFrameItem
-from filmcrop.gui.theme import CANVAS_BG, BORDER_WARM, frame_color
+from filmcrop.gui.theme import FOCUS, BTN_BRAND_TEXT
 
 Image.MAX_IMAGE_PIXELS = None
 
@@ -46,15 +46,10 @@ def _normalize_16bit_array(arr: np.ndarray) -> Image.Image:
 class ImageView(QGraphicsView):
     """Zoomable/pannable image canvas with draggable frame overlay support."""
 
-    ZOOM_BTN_STYLE = (
-        "QPushButton {"
-        "  background: rgba(40,40,40,180); color: #ddd; border: 1px solid #555;"
-        "  border-radius: 3px; font-size: 14px; font-weight: bold;"
-        "  padding: 2px 8px; min-width: 24px; max-width: 24px; min-height: 22px; max-height: 22px;"
-        "}"
-        "QPushButton:hover { background: rgba(60,60,60,200); border-color: #999; }"
-        "QPushButton:pressed { background: rgba(80,80,80,220); }"
-    )
+    frame_selected = pyqtSignal(int)
+    focus_changed = pyqtSignal(int)
+    preview_requested = pyqtSignal(int)
+    _focused_idx = -1
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -66,10 +61,11 @@ class ImageView(QGraphicsView):
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
 
-        # Dark canvas background
-        self.setStyleSheet(
-            f"background-color: {CANVAS_BG}; border: 1px solid {BORDER_WARM}; border-radius: 4px;"
-        )
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._fit_timer = QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.timeout.connect(self._refit)
 
         self._pixmap_item = QGraphicsPixmapItem()
         self._scene.addItem(self._pixmap_item)
@@ -87,21 +83,26 @@ class ImageView(QGraphicsView):
         from PyQt6.QtWidgets import QPushButton
 
         self._zoom_in_btn = QPushButton("+", self)
-        self._zoom_in_btn.setStyleSheet(self.ZOOM_BTN_STYLE)
+        self._zoom_in_btn.setFixedSize(48, 48)
         self._zoom_in_btn.setToolTip("放大 (] / +)")
         self._zoom_in_btn.clicked.connect(self.zoom_in)
 
         self._zoom_out_btn = QPushButton("−", self)
-        self._zoom_out_btn.setStyleSheet(self.ZOOM_BTN_STYLE)
+        self._zoom_out_btn.setFixedSize(48, 48)
         self._zoom_out_btn.setToolTip("缩小 ([ / -)")
         self._zoom_out_btn.clicked.connect(self.zoom_out)
 
+    def _refit(self):
+        if self._zoom == 1 and not self._pixmap_item.pixmap().isNull():
+            self.reset_zoom()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._fit_timer.start(0)
         margin = 8
         self._zoom_out_btn.move(margin, self.height() - self._zoom_out_btn.height() - margin)
         self._zoom_in_btn.move(
-            margin + self._zoom_out_btn.width() + 4,
+            margin + self._zoom_out_btn.width() + 8,
             self.height() - self._zoom_in_btn.height() - margin,
         )
 
@@ -165,11 +166,13 @@ class ImageView(QGraphicsView):
                 on_released=lambda f, previous, idx=i: self._notify_frame_released(idx, previous),
             )
             self._scene.addItem(item)
+            item.set_view_scale(self.transform().m11())
             self._frame_items.append(item)
 
-            label = QGraphicsTextItem(f"帧{i + 1}")
-            label.setDefaultTextColor(frame_color(i))
-            label.setPos(frame["left"] + 4, frame["top"] + 4)
+            label = QGraphicsTextItem(f"{i + 1:02}")
+            label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+            label.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            label.setPos(item.polygon()[0].x()+4, item.polygon()[0].y()+4)
             # Make labels more readable on dark background
             label.setZValue(10)
             self._scene.addItem(label)
@@ -178,6 +181,8 @@ class ImageView(QGraphicsView):
         self.select_frame(selected_idx)
 
     def _notify_frame_changed(self, idx: int):
+        point = self._frame_items[idx].polygon()[0]
+        self._label_items[idx].setPos(point.x()+4, point.y()+4)
         if self._on_frame_changed:
             self._on_frame_changed(idx)
 
@@ -190,6 +195,8 @@ class ImageView(QGraphicsView):
             )
 
     def clear_overlays(self):
+        if self._focused_idx >= 0:
+            self.focus_frame(-1)
         for item in self._frame_items:
             self._scene.removeItem(item)
         for item in self._label_items:
@@ -206,20 +213,55 @@ class ImageView(QGraphicsView):
         for i, item in enumerate(self._frame_items):
             item.set_highlighted(i == idx)
             label = self._label_items[i]
-            color = frame_color(i)
-            if i != idx:
-                color = QColor(color)
-                color.setAlpha(120)
-            label.setDefaultTextColor(color)
+            bg = FOCUS if i == idx else "#303135"
+            label.setHtml(f'<span style="color:{BTN_BRAND_TEXT};background:{bg}">&nbsp;{i+1:02}&nbsp;</span>')
             label.setZValue(11 if i == idx else 10)
 
     def update_frame_geometry(self, idx: int):
         """Refresh the rect and label for a single frame after external edit."""
         if 0 <= idx < len(self._frame_items):
             self._frame_items[idx]._update_rect()
-            label = self._label_items[idx]
-            frame = self._frame_items[idx].frame_data()
-            label.setPos(frame["left"] + 4, frame["top"] + 4)
+            point = self._frame_items[idx].polygon()[0]
+            self._label_items[idx].setPos(point.x()+4, point.y()+4)
+
+    def _frame_at(self, event):
+        for item in self.items(event.position().toPoint()):
+            if isinstance(item, DraggableFrameItem):
+                return self._frame_items.index(item)
+        return -1
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            idx = self._frame_at(event)
+            if idx >= 0 and idx != self._selected_idx:
+                self.select_frame(idx)
+                self.frame_selected.emit(idx)
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        idx = self._frame_at(event)
+        if idx >= 0 and event.button() == Qt.MouseButton.LeftButton:
+            self.focus_frame(idx)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def focus_frame(self, idx):
+        if not -1 <= idx < len(self._frame_items):
+            return
+        self._focused_idx = idx
+        for i, item in enumerate(self._frame_items):
+            item.setVisible(idx in (-1, i))
+            self._label_items[i].setVisible(item.isVisible())
+        if idx >= 0 and self._selected_idx != idx:
+            self.select_frame(idx)
+            self.frame_selected.emit(idx)
+        self.reset_zoom()
+        self.focus_changed.emit(idx)
+
+    def _sync_scale(self):
+        for item in self._frame_items:
+            item.set_view_scale(self.transform().m11())
 
     # ------------------------------------------------------------------ #
     # Zoom
@@ -235,6 +277,7 @@ class ImageView(QGraphicsView):
             effective = new_zoom / self._zoom
             self._zoom = new_zoom
             self.scale(effective, effective)
+            self._sync_scale()
 
     def zoom_in(self):
         self._apply_zoom_factor(1.25)
@@ -243,6 +286,21 @@ class ImageView(QGraphicsView):
         self._apply_zoom_factor(1 / 1.25)
 
     def keyPressEvent(self, event):
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
+            if any(item.cancel_drag() for item in self._frame_items):
+                return
+            if self._focused_idx >= 0:
+                self.focus_frame(-1)
+                return
+        if key == Qt.Key.Key_Space and 0 <= self._selected_idx < len(self._frame_items):
+            if not event.isAutoRepeat():
+                self.preview_requested.emit(self._selected_idx)
+            return
+        if self._focused_idx >= 0 and key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            step = 1 if key == Qt.Key.Key_Right else -1
+            self.focus_frame((self._focused_idx + step) % len(self._frame_items))
+            return
         if event.key() == Qt.Key.Key_BracketRight:
             self.zoom_in()
         elif event.key() == Qt.Key.Key_BracketLeft:
@@ -268,5 +326,10 @@ class ImageView(QGraphicsView):
         self._zoom = 1.0
         self.resetTransform()
         rect = self._scene.sceneRect()
+        if self._focused_idx >= 0:
+            rect = self._frame_items[self._focused_idx].rect()
+            margin = max(rect.width(), rect.height()) * .08
+            rect = rect.adjusted(-margin, -margin, margin, margin)
         if rect.width() > 0 and rect.height() > 0:
             self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+            self._sync_scale()

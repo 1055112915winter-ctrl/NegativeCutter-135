@@ -1,16 +1,6 @@
-"""
-NegativeCutter Standalone GUI - Main Window (PyQt6).
-Darkroom precision-instrument theme, fully self-contained.
+"""NegativeCutter scan review and export workspace."""
 
-Layout:
-  ┌──────────────────────────────┬─────────────┐
-  │  Image canvas (ImageView)    │ Frame list  │
-  │  with zoom + pan + drag      │ + coords    │
-  │                              │ + controls  │
-  └──────────────────────────────┴─────────────┘
-  Status bar: image info / detection perf / zoom level
-"""
-
+from copy import deepcopy
 import json
 import os
 import sys
@@ -19,10 +9,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QAction, QKeySequence, QShortcut
+import numpy as np
+from PyQt6.QtCore import Qt, QTimer, QSize, QEvent
+from PyQt6.QtGui import QAction, QKeySequence, QShortcut, QIcon, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -41,7 +33,7 @@ from PyQt6.QtWidgets import (
     QSplitter,
     QStatusBar,
     QToolBar,
-    QToolButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -49,7 +41,7 @@ from PyQt6.QtWidgets import (
 from filmcrop.gui.frame_item import MIN_FRAME_SIZE
 from filmcrop.gui.image_view import ImageView
 from filmcrop.gui.export_dialog import ExportDialog
-from filmcrop.gui.logo import create_app_icon, create_header_logo_pixmap
+from filmcrop.gui.logo import create_app_icon
 from filmcrop import __version__
 
 # --------------------------------------------------------------------------- #
@@ -101,7 +93,8 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"NegativeCutter v{__version__}")
-        self.setMinimumSize(1280, 900)
+        self.setMinimumSize(800, 560)
+        self.resize(1160, 800)
         self.setWindowIcon(create_app_icon())
 
         # State
@@ -121,6 +114,9 @@ class MainWindow(QMainWindow):
         self._img_h = 0
         self._dng_tmp_path: str | None = None
 
+        self._originals = {}
+        self._preview_source = None
+        self._preview_held = False
         self._build_ui()
         self._load_global_adjust_settings()
         self._build_menu()
@@ -133,80 +129,83 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
 
     @staticmethod
-    def _make_card() -> QWidget:
-        """Create a styled card container for panel sections."""
-        card = QWidget()
-        card.setObjectName("card")
-        return card
-
-    @staticmethod
     def _section_title(text: str) -> QLabel:
         """Create a styled section title label."""
         lbl = QLabel(text)
         lbl.setObjectName("heading")
         return lbl
 
-    @staticmethod
-    def _hint_label(text: str) -> QLabel:
-        """Create a styled hint/description label."""
-        lbl = QLabel(text)
-        lbl.setObjectName("hint")
-        return lbl
-
-    # ------------------------------------------------------------------ #
-    # UI construction
-    # ------------------------------------------------------------------ #
-
     def _build_ui(self):
         central = QWidget()
         self.setCentralWidget(central)
         layout = QHBoxLayout(central)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(14)
-
+        layout.setContentsMargins(24, 16, 24, 16)
         self._splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._splitter.setChildrenCollapsible(False)
+        self._splitter.setHandleWidth(24)
         layout.addWidget(self._splitter)
 
-        # --- Left: image view ---
+        workspace = QWidget()
+        stage = QVBoxLayout(workspace)
+        stage.setContentsMargins(0, 0, 0, 0)
+        stage.setSpacing(16)
+        modes = QHBoxLayout()
+        modes.setSpacing(8)
+        self._overview = QPushButton("整图")
+        self._single = QPushButton("单帧")
+        self._preview_btn = QPushButton("成品预览")
+        modes.addStretch()
+        for button in (self._overview, self._single, self._preview_btn):
+            button.setCheckable(True)
+            button.setEnabled(False)
+            modes.addWidget(button)
+        modes.addStretch()
+        stage.addLayout(modes)
         self._image_view = ImageView()
-        self._splitter.addWidget(self._image_view)
-        self._splitter.setStretchFactor(0, 3)
+        stage.addWidget(self._image_view, 1)
+        self._preview = QLabel(self._image_view.viewport())
+        self._preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._preview.setAutoFillBackground(True)
+        self._preview.setObjectName("cropPreview")
+        self._preview.hide()
+        self._image_view.installEventFilter(self)
+        self._overview.clicked.connect(lambda: self._focus(-1))
+        self._single.clicked.connect(lambda: self._focus(self._frame_list.currentRow()))
+        self._preview_btn.clicked.connect(self._toggle_preview)
+        self._preview_btn.setToolTip("按住空格预览成品")
+        self._image_view.focus_changed.connect(self._focus_changed)
+        self._image_view.preview_requested.connect(self._hold_preview)
+        self._frame_list = QListWidget()
+        self._frame_list.setFlow(QListWidget.Flow.LeftToRight)
+        self._frame_list.setWrapping(False)
+        self._frame_list.setIconSize(QSize(48, 48))
+        self._frame_list.setFixedHeight(96)
+        self._frame_list.setHorizontalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self._frame_list.currentRowChanged.connect(self._on_frame_selected)
+        self._image_view.frame_selected.connect(self._frame_list.setCurrentRow)
+        self._frame_list.itemDoubleClicked.connect(lambda _: self._focus(self._frame_list.currentRow()))
+        stage.addWidget(self._frame_list)
+        self._splitter.addWidget(workspace)
+        self._splitter.setStretchFactor(0, 1)
 
-        # --- Right: control panel (scrollable) ---
         self._panel = QWidget()
         self._panel.setObjectName("panel")
         panel_layout = QVBoxLayout(self._panel)
-        panel_layout.setContentsMargins(18, 18, 18, 18)
-        panel_layout.setSpacing(12)
+        panel_layout.setContentsMargins(16, 16, 16, 16)
+        panel_layout.setSpacing(24)
+        c1 = QVBoxLayout()
+        c1.setSpacing(0)
+        panel_layout.addLayout(c1)
+        c1.addWidget(self._section_title("帧检测"))
 
-        # Header with logo
-        header_layout = QHBoxLayout()
-        header_layout.setSpacing(12)
-        logo_lbl = QLabel()
-        logo_lbl.setPixmap(create_header_logo_pixmap(48))
-        logo_lbl.setFixedSize(48, 48)
-        header_layout.addWidget(logo_lbl)
+        def setting(title, control):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(title))
+            row.addStretch()
+            control.setMinimumWidth(152)
+            row.addWidget(control)
+            c1.addLayout(row)
 
-        brand_text = QVBoxLayout()
-        brand_text.setSpacing(0)
-        header_text = QLabel("NEGATIVE CUTTER")
-        header_text.setObjectName("wordmark")
-        brand_text.addWidget(header_text)
-        header_subtitle = QLabel("PRECISION FRAME TOOL")
-        header_subtitle.setObjectName("brandSubtitle")
-        brand_text.addWidget(header_subtitle)
-        header_layout.addLayout(brand_text)
-        header_layout.addStretch()
-        panel_layout.addLayout(header_layout)
-
-        # ── Card 1: 检测设置 ──
-        card1 = self._make_card()
-        c1 = QVBoxLayout(card1)
-        c1.setContentsMargins(15, 14, 15, 15)
-        c1.setSpacing(10)
-
-        c1.addWidget(self._section_title("DETECTION"))
-        c1.addWidget(QLabel("胶片画幅"))
         self._film_format_combo = QComboBox()
         self._film_format_combo.setMinimumHeight(40)
         self._film_format_combo.setToolTip("明确选择画幅可避免 35mm 与 120 6×9 的 3:2 比例歧义")
@@ -219,92 +218,80 @@ class MainWindow(QMainWindow):
         self._film_format_combo.addItem("120 6×9", "6x9")
         self._film_format_combo.addItem("Instax / 拍立得", "instax")
         self._film_format_combo.setCurrentIndex(1)
-        c1.addWidget(self._film_format_combo)
-
-        c1.addWidget(QLabel("预期帧数"))
+        setting("画幅", self._film_format_combo)
+        self._border = QCheckBox()
+        self._border.setAccessibleName("带边框识别")
+        self._border_row = QWidget()
+        self._border_row.setObjectName("coordBox")
+        border_layout = QHBoxLayout(self._border_row)
+        border_layout.setContentsMargins(0, 0, 0, 0)
+        border_layout.addWidget(QLabel("带边框识别"))
+        border_layout.addStretch()
+        border_layout.addWidget(self._border)
+        self._border_row.hide()
+        self._border.toggled.connect(self._switch_target)
+        c1.addWidget(self._border_row)
         self._frame_count_spin = QSpinBox()
         self._frame_count_spin.setRange(0, 20)
+        self._frame_count_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
         self._frame_count_spin.setValue(6)
         self._frame_count_spin.setToolTip("0 = 自动检测")
-        c1.addWidget(self._frame_count_spin)
+        self._frame_count_spin.setSpecialValueText("自动")
+        setting("预期帧数", self._frame_count_spin)
         self._film_format_combo.currentIndexChanged.connect(self._on_film_format_changed)
 
-        self._btn_detect = QPushButton("检测帧 (Ctrl+D)")
-        self._btn_detect.setObjectName("primary")
+        self._btn_detect = QPushButton("检测帧")
         self._btn_detect.setEnabled(False)
         self._btn_detect.clicked.connect(self._on_detect)
         c1.addWidget(self._btn_detect)
 
-        self._btn_batch = QPushButton("批量处理…")
+        self._btn_batch = QPushButton("批量处理")
         self._btn_batch.setToolTip("对整个文件夹做裁切与除尘")
         self._btn_batch.clicked.connect(self._on_batch)
-        c1.addWidget(self._btn_batch)
-
-        panel_layout.addWidget(card1)
-
-        # ── Card 2: 帧列表 + 坐标编辑 ──
-        card2 = self._make_card()
-        c2 = QVBoxLayout(card2)
-        c2.setContentsMargins(15, 14, 15, 15)
-        c2.setSpacing(10)
-
-        c2.addWidget(self._section_title("FRAMES"))
-        self._frame_list = QListWidget()
-        self._frame_list.setMinimumHeight(120)
-        self._frame_list.setMaximumHeight(240)
-        self._frame_list.currentRowChanged.connect(self._on_frame_selected)
-        c2.addWidget(self._frame_list)
-
-        c2.addWidget(self._section_title("COORDINATES"))
+        c2 = QVBoxLayout()
+        c2.setSpacing(8)
+        panel_layout.addLayout(c2)
+        c2.addWidget(self._section_title("边界微调"))
         self._coord_box = QWidget()
         self._coord_box.setObjectName("coordBox")
         coord_grid = QGridLayout(self._coord_box)
         coord_grid.setContentsMargins(0, 0, 0, 0)
-        coord_grid.setSpacing(10)
-        coord_grid.setColumnStretch(1, 1)
-        coord_grid.setColumnStretch(3, 1)
+        coord_grid.setSpacing(0)
         self._coord_spins = {}
-        positions = (
-            (("上", "top"), ("左", "left")),
-            (("下", "bottom"), ("右", "right")),
-        )
-        for row_idx, (col_a, col_b) in enumerate(positions):
-            for col_idx, (label_text, key) in enumerate((col_a, col_b)):
-                lbl = QLabel(f"{label_text}:")
-                lbl.setFixedWidth(40)
-                spin = QSpinBox()
-                spin.setRange(0, 99999)
-                spin.setEnabled(False)
-                spin.valueChanged.connect(lambda val, k=key: self._on_spinbox_changed(k, val))
-                self._coord_spins[key] = spin
-                base = col_idx * 2
-                coord_grid.addWidget(lbl, row_idx, base)
-                coord_grid.addWidget(spin, row_idx, base + 1)
+        for i, (title, key) in enumerate(zip("上下左右", ("top", "bottom", "left", "right"))):
+            spin = QSpinBox()
+            spin.setRange(0, 99999)
+            spin.setKeyboardTracking(False)
+            spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+            spin.setFixedWidth(152)
+            spin.valueChanged.connect(lambda val, k=key: self._on_spinbox_changed(k, val))
+            self._coord_spins[key] = spin
+            coord_grid.addWidget(QLabel(title), i, 0)
+            coord_grid.addWidget(spin, i, 1)
+        coord_grid.setColumnStretch(0, 1)
         c2.addWidget(self._coord_box)
         self._coord_box.setEnabled(False)
 
-        add_del_layout = QHBoxLayout()
-        add_del_layout.setSpacing(8)
-        self._btn_add_frame = QPushButton("+ 添加")
-        self._btn_add_frame.setEnabled(False)
+        self._restore = QPushButton("重置当前帧")
+        self._restore.clicked.connect(self._restore_frame)
+        c2.addWidget(self._restore)
+        self._btn_add_frame = QPushButton("添加帧")
         self._btn_add_frame.clicked.connect(self._on_add_frame)
-        add_del_layout.addWidget(self._btn_add_frame)
-        self._btn_del_frame = QPushButton("- 删除")
-        self._btn_del_frame.setEnabled(False)
+        c2.addWidget(self._btn_add_frame)
+        self._btn_del_frame = QPushButton("删除当前帧")
         self._btn_del_frame.clicked.connect(self._on_del_frame)
-        add_del_layout.addWidget(self._btn_del_frame)
-        c2.addLayout(add_del_layout)
 
-        panel_layout.addWidget(card2)
-
-        # ── Card 3: 全局调整 ──
-        card3 = self._make_card()
-        c3 = QVBoxLayout(card3)
-        c3.setContentsMargins(15, 14, 15, 15)
-        c3.setSpacing(10)
-
-        c3.addWidget(self._section_title("ADJUSTMENT"))
-
+        more = QPushButton("全局调整")
+        more.setCheckable(True)
+        panel_layout.addWidget(more)
+        drawer = QWidget()
+        drawer.setObjectName("coordBox")
+        drawer.hide()
+        more.toggled.connect(drawer.setVisible)
+        panel_layout.addWidget(drawer)
+        c3 = QVBoxLayout(drawer)
+        c3.setContentsMargins(0, 0, 0, 0)
         adj_layout = QHBoxLayout()
         adj_layout.setSpacing(8)
         self._adj_dir = QComboBox()
@@ -322,36 +309,25 @@ class MainWindow(QMainWindow):
         adj_layout.addWidget(self._btn_adj_apply)
         c3.addLayout(adj_layout)
 
-        panel_layout.addWidget(card3)
-
-        # ── Card 4: 导出 ──
-        card4 = self._make_card()
-        c4 = QVBoxLayout(card4)
-        c4.setContentsMargins(15, 14, 15, 15)
-        c4.setSpacing(10)
-
-        c4.addWidget(self._section_title("OUTPUT"))
-
         self._btn_export_json = QPushButton("保存坐标数据")
         self._btn_export_json.setEnabled(False)
         self._btn_export_json.clicked.connect(self._on_export_json)
         self._btn_export_json.setToolTip("导出 JSON 坐标文件，供其他程序读取")
-        c4.addWidget(self._btn_export_json)
+
 
         self._btn_export_xmp = QPushButton("保存裁切信息 (Lightroom)")
         self._btn_export_xmp.setEnabled(False)
         self._btn_export_xmp.clicked.connect(self._on_export_xmp)
         self._btn_export_xmp.setToolTip("导出 XMP 元数据，Lightroom 可直接读取")
-        c4.addWidget(self._btn_export_xmp)
 
-        self._btn_export_images = QPushButton("导出裁切图像")
+
+        self._btn_export_images = QPushButton("导出")
         self._btn_export_images.setObjectName("primary")
         self._btn_export_images.setEnabled(False)
         self._btn_export_images.clicked.connect(self._on_export_images)
-        c4.addWidget(self._btn_export_images)
-
-        panel_layout.addWidget(card4)
         panel_layout.addStretch()
+        panel_layout.addWidget(self._btn_del_frame)
+        self._update_export_buttons()
 
         # Wrap panel in scroll area so it never gets squashed
         scroll = QScrollArea()
@@ -359,12 +335,12 @@ class MainWindow(QMainWindow):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        scroll.setMinimumWidth(390)
+        scroll.setMinimumWidth(304)
         scroll.setWidget(self._panel)
         scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         self._splitter.addWidget(scroll)
-        self._splitter.setStretchFactor(1, 1)
-        self._splitter.setSizes([860, 390])
+        self._splitter.setStretchFactor(1, 0)
+        self._splitter.setSizes([840, 320])
 
     def _build_menu(self):
         menu_bar = self.menuBar()
@@ -433,30 +409,25 @@ class MainWindow(QMainWindow):
         self.addToolBar(tb)
         tb.setMovable(False)
 
-        btn_open = QToolButton()
-        btn_open.setText("打开")
-        btn_open.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        btn_open = QPushButton("打开")
         btn_open.clicked.connect(self._on_open)
         tb.addWidget(btn_open)
-
-        tb.addSeparator()
-
-        btn_reset = QToolButton()
-        btn_reset.setText("重置缩放")
-        btn_reset.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        btn_reset.clicked.connect(self._image_view.reset_zoom)
-        tb.addWidget(btn_reset)
+        tb.addWidget(self._btn_batch)
+        fit = QPushButton("适屏")
+        fit.clicked.connect(self._image_view.reset_zoom)
+        tb.addWidget(fit)
+        spacer = QWidget()
+        spacer.setObjectName("coordBox")
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tb.addWidget(spacer)
+        tb.addWidget(self._btn_export_images)
 
     def _build_statusbar(self):
         self._status = QStatusBar()
         self.setStatusBar(self._status)
-        self._status.showMessage(f"NegativeCutter v{__version__} — 就绪，请打开扫描图像文件")
+        self._status.showMessage("打开扫描图像")
 
     def _build_shortcuts(self):
-        QShortcut(QKeySequence("Ctrl+D"), self, activated=self._on_detect)
-        QShortcut(QKeySequence("Ctrl+J"), self, activated=self._on_export_json)
-        QShortcut(QKeySequence("Ctrl+Shift+J"), self, activated=self._on_export_xmp)
-        QShortcut(QKeySequence("Ctrl+Shift+E"), self, activated=self._on_export_images)
         QShortcut(QKeySequence("Ctrl+Z"), self, activated=self._undo)
         QShortcut(QKeySequence("Ctrl+Shift+Z"), self, activated=self._redo)
 
@@ -474,6 +445,8 @@ class MainWindow(QMainWindow):
         self._load_image(path)
 
     def _load_image(self, path: str):
+        self._preview_source = None
+        self._toggle_preview(False)
         self._cleanup_dng_tmp()
 
         suffix = Path(path).suffix.lower()
@@ -529,6 +502,8 @@ class MainWindow(QMainWindow):
     def _reset_image_state(self):
         self._cleanup_dng_tmp()
         self._image_path = None
+        self._preview_source = None
+        self._toggle_preview(False)
         self._btn_export_json.setText("保存坐标数据")
         self._img_w = self._img_h = 0
         self._frames = []
@@ -622,6 +597,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(50, lambda: self._do_detect(expected))
 
     def _on_film_format_changed(self):
+        self._border_row.setVisible(self._film_format_combo.currentData() == "instax")
         if self._film_format_combo.currentData() in (None, "instax"):
             self._frame_count_spin.setValue(0)
 
@@ -686,7 +662,17 @@ class MainWindow(QMainWindow):
             return
 
         self._clear_edit_history()
-        self._frames = detected_frames
+        self._frames = deepcopy(detected_frames)
+        self._originals = {f["index"]: deepcopy(f) for f in self._frames}
+        instant = [f for f in self._frames if f.get("corners")]
+        available = all(f.get("photoBox") for f in instant)
+        self._border.setEnabled(available)
+        if not available:
+            self._border.setChecked(True)
+        self._set_target()
+        self._toggle_preview(False)
+        self._image_view.clear_overlays()
+        self._image_view.reset_zoom()
         mem_info = ""
         if HAS_PSUTIL:
             mem_after = psutil.Process().memory_info().rss / 1024 / 1024
@@ -703,16 +689,168 @@ class MainWindow(QMainWindow):
         self._update_export_buttons()
         self._draw_frame_overlays()
 
+    def _focus(self, row):
+        self._toggle_preview(False)
+        self._image_view.focus_frame(row)
+        self._image_view.setFocus()
+
+    def _focus_changed(self, row):
+        self._overview.setChecked(row < 0)
+        self._single.setChecked(row >= 0)
+        self._toggle_preview(False)
+
+    def eventFilter(self, obj, event):
+        if obj is self._image_view:
+            if event.type() == QEvent.Type.KeyRelease and event.key() == Qt.Key.Key_Space:
+                if not event.isAutoRepeat() and self._preview_held:
+                    self._toggle_preview(False)
+            elif event.type() == QEvent.Type.FocusOut and self._preview_held:
+                self._toggle_preview(False)
+            elif event.type() == QEvent.Type.Resize and not self._preview.isHidden():
+                self._toggle_preview(False)
+        return super().eventFilter(obj, event)
+
+    def _hold_preview(self, row):
+        if self._preview.isHidden():
+            self._preview_held = True
+            self._toggle_preview(True)
+
+    def _toggle_preview(self, visible):
+        row = self._frame_list.currentRow()
+        if visible and 0 <= row < len(self._frames):
+            try:
+                pix = self._crop_pixmap(row)
+            except (ValueError, RuntimeError, OSError) as error:
+                self._status.showMessage(str(error))
+                pix = QPixmap()
+            if not pix.isNull():
+                self._preview.setGeometry(self._image_view.viewport().rect())
+                self._preview.setPixmap(pix.scaled(
+                    self._preview.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation))
+                self._preview.raise_()
+                self._preview.show()
+                self._preview_btn.setChecked(True)
+                return
+        self._preview_held = False
+        self._preview.hide()
+        self._preview.clear()
+        self._preview_btn.setChecked(False)
+
+    def _preview_array(self, row):
+        """Map source coordinates onto a bounded RGB proxy, never a widget rectangle."""
+        from filmcrop.export import render_instant
+        if self._preview_source is None:
+            pm = self._image_view._pixmap_item.pixmap()
+            if pm.isNull():
+                return None
+            if max(pm.width(), pm.height()) > 3072:
+                pm = pm.scaled(3072, 3072, Qt.AspectRatioMode.KeepAspectRatio,
+                               Qt.TransformationMode.SmoothTransformation)
+            img = pm.toImage().convertToFormat(QImage.Format.Format_RGB888)
+            raw = np.frombuffer(img.constBits().asstring(img.sizeInBytes()), dtype=np.uint8)
+            self._preview_source = raw.reshape(img.height(), img.bytesPerLine())[
+                :, :img.width()*3].reshape(img.height(), img.width(), 3)
+        source = self._preview_source
+        sx, sy = source.shape[1] / self._img_w, source.shape[0] / self._img_h
+        frame = self._frames[row]
+        if frame.get("corners"):
+            proxy = dict(frame)
+            for key in ("corners", "photoBox"):
+                if frame.get(key):
+                    proxy[key] = [[x*sx, y*sy] for x, y in frame[key]]
+            return render_instant(source, proxy, "card")
+        return source[round(frame["top"]*sy):round(frame["bottom"]*sy),
+                      round(frame["left"]*sx):round(frame["right"]*sx)]
+
+    def _crop_pixmap(self, row):
+        pixels = self._preview_array(row)
+        if pixels is None or not pixels.size:
+            return QPixmap()
+        pixels = np.ascontiguousarray(pixels)
+        h, w = pixels.shape[:2]
+        return QPixmap.fromImage(QImage(pixels.data, w, h, 3*w, QImage.Format.Format_RGB888))
+
+    @staticmethod
+    def _quad_key(frame):
+        return "photoBox" if frame.get("cropTarget") == "photo" else "corners"
+
+    def _sync_bounds(self, frame):
+        points = frame.get(self._quad_key(frame))
+        if points:
+            x, y = zip(*points)
+            frame.update(left=round(min(x)), top=round(min(y)),
+                         right=round(max(x)), bottom=round(max(y)))
+        self._recalc_relative(frame)
+
+    def _resize_quad(self, frame, old):
+        key = self._quad_key(frame)
+        if not frame.get(key):
+            return
+        # Rescale in source space without straightening a tilted frame.
+        points = np.asarray(frame[key], dtype=float)
+        for axis, (lo, hi) in enumerate((("left", "right"), ("top", "bottom"))):
+            if (frame[lo], frame[hi]) == (old[lo], old[hi]):
+                continue
+            values = points[:, axis]
+            extent = np.ptp(values)
+            if extent > 0:
+                points[:, axis] = frame[lo] + (values-values.min()) * (frame[hi]-frame[lo]) / extent
+        frame[key] = points.tolist()
+
+    def _set_target(self):
+        for frame in self._frames:
+            if frame.get("corners"):
+                frame["cropTarget"] = "card" if self._border.isChecked() or not frame.get("photoBox") else "photo"
+                self._sync_bounds(frame)
+
+    def _switch_target(self):
+        if not self._frames:
+            return
+        self._set_target()
+        self._refresh_review()
+
+    def _restore_frame(self):
+        row = self._frame_list.currentRow()
+        if row < 0:
+            return
+        frame = self._frames[row]
+        original = self._originals.get(frame["index"])
+        if original is None:
+            return
+        self._push_undo()
+        if frame.get("corners"):
+            key = self._quad_key(frame)
+            frame[key] = deepcopy(original[key])
+            self._sync_bounds(frame)
+        else:
+            self._frames[row] = dict(deepcopy(original), index=row+1)
+        self._refresh_review()
+
+    def _refresh_review(self):
+        focused = self._image_view._focused_idx >= 0
+        self._toggle_preview(False)
+        self._update_frame_list()
+        self._update_export_buttons()
+        self._draw_frame_overlays()
+        if focused and self._frames:
+            self._focus(self._frame_list.currentRow())
+
     def _update_frame_list(self):
         previous_row = self._frame_list.currentRow()
+        self._frame_list.blockSignals(True)
         self._frame_list.clear()
-        for f in self._frames:
+        for row, f in enumerate(self._frames):
             w = f["right"] - f["left"]
             h = f["bottom"] - f["top"]
             label = f"帧 {f['index']}    {w}×{h} px"
-            item = QListWidgetItem(label)
+            item = QListWidgetItem(f"{row + 1:02}")
+            pix = self._crop_pixmap(row)
+            if not pix.isNull():
+                item.setIcon(QIcon(pix.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio,
+                                              Qt.TransformationMode.SmoothTransformation)))
             item.setToolTip(
-                f"Top: {f['top']}  Bottom: {f['bottom']}\n"
+                f"{label}\nTop: {f['top']}  Bottom: {f['bottom']}\n"
                 f"Left: {f['left']}  Right: {f['right']}\n"
                 f"相对: T={f.get('relativeTop', 0):.3f} B={f.get('relativeBottom', 1):.3f} "
                 f"L={f.get('relativeLeft', 0):.3f} R={f.get('relativeRight', 1):.3f}"
@@ -724,8 +862,16 @@ class MainWindow(QMainWindow):
         else:
             self._frame_list.setCurrentRow(-1)
 
+        self._frame_list.blockSignals(False)
+        self._on_frame_selected(self._frame_list.currentRow())
+
     def _update_export_buttons(self):
         has = bool(self._frames)
+        for control in (self._overview, self._single, self._preview_btn, self._restore):
+            control.setEnabled(has)
+        self._overview.setChecked(self._image_view._focused_idx < 0)
+        self._frame_list.setVisible(has)
+        self._image_view._fit_timer.start(0)
         self._btn_export_json.setEnabled(has)
         self._btn_export_xmp.setEnabled(has)
         self._btn_export_images.setEnabled(has)
@@ -751,7 +897,11 @@ class MainWindow(QMainWindow):
 
     def _on_frame_selected(self, row: int):
         if 0 <= row < len(self._frames):
+            if self._image_view._focused_idx not in (-1, row) and row < len(self._image_view._frame_items):
+                self._image_view.focus_frame(row)
             self._image_view.select_frame(row)
+            if not self._preview.isHidden():
+                self._toggle_preview(True)
             self._btn_del_frame.setEnabled(len(self._frames) > 1)
             self._sync_spinboxes(row)
 
@@ -772,13 +922,15 @@ class MainWindow(QMainWindow):
             return
         self._push_undo()
         f = self._frames[row]
-        f[key] = val
+        old = dict(f)
         if key in ("top", "left"):
             opposite = {"top": "bottom", "left": "right"}[key]
-            f[opposite] = max(f[opposite], val + MIN_FRAME_SIZE)
+            f[key] = max(0, min(val, f[opposite] - MIN_FRAME_SIZE))
         else:
             opposite = {"bottom": "top", "right": "left"}[key]
-            f[opposite] = min(f[opposite], val - MIN_FRAME_SIZE)
+            limit = self._img_h if key == "bottom" else self._img_w
+            f[key] = min(limit, max(val, f[opposite] + MIN_FRAME_SIZE))
+        self._resize_quad(f, old)
         self._recalc_relative(f)
         self._update_frame_list()
         self._image_view.update_frame_geometry(row)
@@ -798,9 +950,10 @@ class MainWindow(QMainWindow):
             snapshot[idx] = dict(previous_frame)
             self._recalc_relative(snapshot[idx])
             self._push_undo(snapshot)
+        self._sync_bounds(self._frames[idx])
         self._sync_spinboxes(idx)
-        self._recalc_relative(self._frames[idx])
-        self._update_frame_list()
+        if released:
+            self._update_frame_list()
         self._image_view.update_frame_geometry(idx)
 
     def _recalc_relative(self, f: dict):
@@ -820,7 +973,7 @@ class MainWindow(QMainWindow):
 
     def _push_undo(self, snapshot: list[dict] | None = None):
         state = snapshot if snapshot is not None else self._frames
-        self._undo_stack.append([dict(f) for f in state])
+        self._undo_stack.append((deepcopy(state), self._originals.copy()))
         if len(self._undo_stack) > _MAX_UNDO_STEPS:
             self._undo_stack.pop(0)
         self._redo_stack.clear()
@@ -828,19 +981,19 @@ class MainWindow(QMainWindow):
     def _undo(self):
         if not self._undo_stack:
             return
-        self._redo_stack.append([dict(f) for f in self._frames])
-        self._frames = self._undo_stack.pop()
-        self._update_frame_list()
-        self._draw_frame_overlays()
+        self._redo_stack.append((deepcopy(self._frames), self._originals.copy()))
+        self._frames, self._originals = self._undo_stack.pop()
+        self._set_target()
+        self._refresh_review()
         self._status.showMessage("已撤销")
 
     def _redo(self):
         if not self._redo_stack:
             return
-        self._undo_stack.append([dict(f) for f in self._frames])
-        self._frames = self._redo_stack.pop()
-        self._update_frame_list()
-        self._draw_frame_overlays()
+        self._undo_stack.append((deepcopy(self._frames), self._originals.copy()))
+        self._frames, self._originals = self._redo_stack.pop()
+        self._set_target()
+        self._refresh_review()
         self._status.showMessage("已重做")
 
     # ------------------------------------------------------------------ #
@@ -859,7 +1012,9 @@ class MainWindow(QMainWindow):
         if row < 0:
             row = len(self._frames) - 1
         cur = self._frames[row]
-        if self._is_horizontal:
+        if cur.get("corners"):
+            new_frame = deepcopy(cur)
+        elif self._is_horizontal:
             mid = (cur["left"] + cur["right"]) // 2
             new_frame = {
                 "index": 0, "top": cur["top"], "bottom": cur["bottom"],
@@ -883,6 +1038,9 @@ class MainWindow(QMainWindow):
             cur["bottom"] = mid
             cur["relativeBottom"] = round(mid / self._img_h, 6) if self._img_h else 0
 
+        originals = [self._originals.get(f["index"], deepcopy(f)) for f in self._frames]
+        originals.insert(row + 1, deepcopy(new_frame))
+        self._originals = dict(enumerate(originals, 1))
         self._frames.insert(row + 1, new_frame)
         self._renumber_frames()
         self._update_frame_list()
@@ -897,6 +1055,9 @@ class MainWindow(QMainWindow):
         row = self._frame_list.currentRow()
         if row < 0:
             row = len(self._frames) - 1
+        originals = [self._originals.get(f["index"], deepcopy(f)) for f in self._frames]
+        del originals[row]
+        self._originals = dict(enumerate(originals, 1))
         del self._frames[row]
         self._renumber_frames()
         self._update_frame_list()
@@ -921,6 +1082,7 @@ class MainWindow(QMainWindow):
 
         self._push_undo()
         for f in self._frames:
+            old = dict(f)
             if direction in ("全部", "上"):
                 f["top"] = max(0, f["top"] - px)
             if direction in ("全部", "下"):
@@ -941,6 +1103,7 @@ class MainWindow(QMainWindow):
                 else:
                     f["left"] = max(0, f["right"] - MIN_FRAME_SIZE)
 
+            self._resize_quad(f, old)
             self._recalc_relative(f)
 
         self._update_frame_list()
@@ -1153,10 +1316,15 @@ class MainWindow(QMainWindow):
             instant_count=len(instant_frames),
             instant_photo_available=instant_photo_available,
         )
+        if instant_frames and dialog._instant_target_combo is not None:
+            target = dialog._instant_target_combo
+            target.setCurrentIndex(target.findData(instant_frames[0]["cropTarget"]))
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
 
         opts = dialog.options()
+        if instant_frames:
+            self._border.setChecked(opts["crop_target"] == "card")
         from filmcrop.export import crop_and_save
 
         out_dir = opts["output_dir"]
@@ -1257,10 +1425,10 @@ def main():
     app.setApplicationDisplayName("NegativeCutter")
     app.setWindowIcon(create_app_icon())
 
-    from filmcrop.gui.style_sheet import build_stylesheet
-    app.setStyleSheet(build_stylesheet())
+    from shared_ui import install_theme
 
     win = MainWindow()
+    install_theme(app, win)
     win.show()
     sys.exit(app.exec())
 
