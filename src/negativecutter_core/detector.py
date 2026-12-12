@@ -420,11 +420,19 @@ def find_boundaries(arr, expected_frames, size, mode="valley"):
     returns ``[0]``, ``ef <= 0`` behaves as one frame, and ``ef > size``
     behaves as ``size`` frames.  Callers that treat ``ef <= 0`` as
     auto-detect never reach here with such values.
+
+    ``expected_frames`` must be finite (non-finite values raise
+    ``ValueError``); finite floats are truncated via ``int()``.  Search
+    windows are clamped to ``len(arr)``, so ``size`` may exceed the array
+    length (e.g. an empty array) without raising.
     """
+    if not math.isfinite(expected_frames):
+        raise ValueError(f"expected_frames must be finite, got {expected_frames!r}")
     size = int(size)
     if size <= 0:
         return [0]
     expected_frames = max(1, min(int(expected_frames), size))
+    arr_len = len(arr)
     pstep = size / expected_frames
     # Search half-window: ±25% of a frame distance (was ±45%)
     search_half = max(10, int(pstep * 0.25))
@@ -443,7 +451,7 @@ def find_boundaries(arr, expected_frames, size, mode="valley"):
         hi_cap = size - (expected_frames - f)
         center = int(f * pstep)
         s0 = max(0, center - search_half)
-        s1 = min(size, center + search_half + 1)
+        s1 = min(size, arr_len, center + search_half + 1)
 
         if s1 <= s0:
             boundaries.append(min(max(center, boundaries[-1] + 1), hi_cap))
@@ -469,7 +477,7 @@ def find_boundaries(arr, expected_frames, size, mode="valley"):
 
         # 2) Narrow-window argmax fallback (was ±45%, now ±15% of pstep)
         fs0 = max(0, center - fallback_half)
-        fs1 = min(size, center + fallback_half + 1)
+        fs1 = min(size, arr_len, center + fallback_half + 1)
         if fs1 <= fs0:
             boundaries.append(min(max(center, boundaries[-1] + 1), hi_cap))
             continue

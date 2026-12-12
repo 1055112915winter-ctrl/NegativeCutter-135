@@ -79,6 +79,32 @@ class TestFindBoundariesProperty(unittest.TestCase):
             self._check(arr, ef, 1000, "valley")
             self._check(arr, ef, 1000, "peak")
 
+    def test_short_arr_clamped_to_len_without_raising(self):
+        # P2-1: size may exceed len(arr); search windows clamp to len(arr)
+        # but boundaries still follow the size contract.
+        for mode in ("valley", "peak"):
+            bounds = find_boundaries(np.zeros(10), 6, 100, mode)
+            self.assertEqual(len(bounds), 7)
+            self.assertEqual(bounds[0], 0)
+            self.assertEqual(bounds[-1], 100)
+            for a, b in zip(bounds, bounds[1:]):
+                self.assertLess(a, b)
+            bounds = find_boundaries(np.zeros(0), 6, 100, mode)
+            self.assertEqual(bounds[-1], 100)
+            for a, b in zip(bounds, bounds[1:]):
+                self.assertLess(a, b)
+
+    def test_nonfinite_ef_rejected_fractional_ef_truncated(self):
+        # P2-2: non-finite expected_frames raise ValueError; finite floats
+        # are truncated via int() (2.9 -> 2 frames).
+        arr = np.random.default_rng(5).random(100)
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                find_boundaries(arr, bad, 100)
+        bounds = find_boundaries(arr, 2.9, 100)
+        self.assertEqual(len(bounds), 3)
+        self.assertEqual(bounds, find_boundaries(arr, 2, 100))
+
     def test_random_ef_size_property(self):
         rng = random.Random(20261212)
         for trial in range(400):
