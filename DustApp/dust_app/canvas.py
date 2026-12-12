@@ -4,7 +4,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView
 
-from shared_ui.theme import BORDER_WARM, CANVAS_BG
+from shared_ui.theme import CANVAS_BG
 
 
 class DustSpotItem(QGraphicsEllipseItem):

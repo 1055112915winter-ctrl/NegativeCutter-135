@@ -617,13 +617,6 @@ def estimate_rotation_with_diagnostics(
     )
 
 
-def estimate_rotation(arr, expected_frames, width, height, is_horizontal=True, mode="valley"):
-    """Compatibility facade returning only the safe rotation angle."""
-    return estimate_rotation_with_diagnostics(
-        arr, expected_frames, width, height, is_horizontal, mode
-    ).angle
-
-
 def gap_edges_from_boundaries(arr, boundaries, expected_frames, size, mode="valley", cleanup_scale=0.5):
     """Convert boundary centres into (left_edge, right_edge) gap pairs.
 

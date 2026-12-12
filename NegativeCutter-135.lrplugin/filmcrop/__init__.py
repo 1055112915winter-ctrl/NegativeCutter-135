@@ -10,18 +10,12 @@ __all__ = [
     "analyze_image",
     "build_frames",
     "detect_long_edges",
-    "to_json",
-    "to_xmp",
-    "crop_and_save",
 ]
 
 
 def __getattr__(name):
-    """Load the recognition/export stack only when its legacy API is used."""
+    """Load the recognition stack only when its legacy API is used."""
     if name in {"analyze_image", "build_frames", "detect_long_edges"}:
         from . import detector
         return getattr(detector, name)
-    if name in {"to_json", "to_xmp", "crop_and_save"}:
-        from . import export
-        return getattr(export, name)
     raise AttributeError(name)

@@ -3,7 +3,7 @@
 import os
 import struct
 from io import BytesIO
-from math import cos, sin, pi
+from math import pi
 from pathlib import Path
 from PIL import Image, ImageDraw
 
