@@ -623,42 +623,62 @@ def evaluate_uniformity(boundaries):
     return float(np.mean([(w - mean_w) ** 2 for w in widths]))
 
 
-def estimate_rotation_with_diagnostics(
-    arr, expected_frames, width, height, is_horizontal=True, mode="valley"
-) -> RotationEstimate:
-    """Estimate skew and reject measurements that are unsafe to apply."""
+def _rotation_band_slices(cross_size):
+    mid = cross_size // 2
+    q1 = int(cross_size * 0.25)
+    q3 = int(cross_size * 0.75)
+    return (q1, mid), (mid, q3)
+
+
+def _box_smooth_1d(proj, rot_kernel):
+    half = rot_kernel // 2
+    padded = np.pad(proj, (half, half), mode="edge")
+    cumsum = np.concatenate([[0.0], np.cumsum(padded)])
+    return (cumsum[rot_kernel:] - cumsum[:-rot_kernel]) / rot_kernel
+
+
+def _rotation_presmooth_band_projections(arr, rot_kernel, is_horizontal=True):
+    """Fused rotation pre-smooth: f64 band projections, then 1D box cumsum.
+
+    Z1 replaces the 2D box cumsum (detector.py pre-Z1 ``rot_input``).  The
+    estimator reads only the two cross-axis band projections (q1:mid and
+    mid:q3 means along the scan axis), and the 2D box filter along the scan
+    axis commutes with that cross-axis mean, so computing the band means in
+    f64 first and then applying the same edge-padded 1D box cumsum to each
+    1D projection is mathematically identical.  f64 throughout: the survey
+    showed f32 drift flips argmin/argmax ties by 1-2 px.
+    """
+    work = arr.astype(np.float64, copy=False)
     if is_horizontal:
-        if height is None or height < 10:
-            return evaluate_rotation_offsets([], cross_baseline=0, cross_resolution=0)
-        scan_size = width
-        cross_size = height
-        pstep = scan_size / expected_frames
-        diffstep = max(5, int(pstep * 0.30))
-        mid_y = cross_size // 2
-        q1 = int(cross_size * 0.25)
-        q3 = int(cross_size * 0.75)
-        top_proj = arr[q1:mid_y, :].mean(axis=0) / 255.0
-        bot_proj = arr[mid_y:q3, :].mean(axis=0) / 255.0
-        projs = [top_proj, bot_proj]
-    else:
-        if width is None or width < 10:
-            return evaluate_rotation_offsets([], cross_baseline=0, cross_resolution=0)
-        scan_size = height
-        cross_size = width
-        pstep = scan_size / expected_frames
-        diffstep = max(5, int(pstep * 0.30))
-        mid_x = cross_size // 2
-        q1 = int(cross_size * 0.25)
-        q3 = int(cross_size * 0.75)
-        left_proj = arr[:, q1:mid_x].mean(axis=1) / 255.0
-        right_proj = arr[:, mid_x:q3].mean(axis=1) / 255.0
-        projs = [left_proj, right_proj]
+        cross_size = work.shape[0]
+        (a0, a1), (b0, b1) = _rotation_band_slices(cross_size)
+        return [
+            _box_smooth_1d(work[a0:a1, :].mean(axis=0), rot_kernel),
+            _box_smooth_1d(work[b0:b1, :].mean(axis=0), rot_kernel),
+        ]
+    cross_size = work.shape[1]
+    (a0, a1), (b0, b1) = _rotation_band_slices(cross_size)
+    return [
+        _box_smooth_1d(work[:, a0:a1].mean(axis=1), rot_kernel),
+        _box_smooth_1d(work[:, b0:b1].mean(axis=1), rot_kernel),
+    ]
+
+
+def _estimate_rotation_from_projections(
+    projs, expected_frames, scan_size, cross_size, mode="valley"
+) -> RotationEstimate:
+    """Shared offset search over two 1D band projections (/255 applied here)."""
+    pstep = scan_size / expected_frames
+    diffstep = max(5, int(pstep * 0.30))
+    mid = cross_size // 2
+    q1 = int(cross_size * 0.25)
+    q3 = int(cross_size * 0.75)
 
     ksize = max(5, scan_size // 200)
     if ksize % 2 == 0:
         ksize += 1
     kernel = np.ones(ksize) / ksize
-    smooth_projs = [np.convolve(p, kernel, mode="same") for p in projs]
+    smooth_projs = [np.convolve(p / 255.0, kernel, mode="same") for p in projs]
 
     offsets = []
     prominences = []
@@ -692,6 +712,29 @@ def estimate_rotation_with_diagnostics(
         cross_baseline=dy,
         cross_resolution=cross_size,
         prominences=prominences,
+    )
+
+
+def estimate_rotation_with_diagnostics(
+    arr, expected_frames, width, height, is_horizontal=True, mode="valley"
+) -> RotationEstimate:
+    """Estimate skew and reject measurements that are unsafe to apply."""
+    if is_horizontal:
+        if height is None or height < 10:
+            return evaluate_rotation_offsets([], cross_baseline=0, cross_resolution=0)
+        scan_size = width
+        cross_size = height
+        (a0, a1), (b0, b1) = _rotation_band_slices(cross_size)
+        projs = [arr[a0:a1, :].mean(axis=0), arr[b0:b1, :].mean(axis=0)]
+    else:
+        if width is None or width < 10:
+            return evaluate_rotation_offsets([], cross_baseline=0, cross_resolution=0)
+        scan_size = height
+        cross_size = width
+        (a0, a1), (b0, b1) = _rotation_band_slices(cross_size)
+        projs = [arr[:, a0:a1].mean(axis=1), arr[:, b0:b1].mean(axis=1)]
+    return _estimate_rotation_from_projections(
+        projs, expected_frames, scan_size, cross_size, mode
     )
 
 
@@ -3066,33 +3109,47 @@ def analyze_image_120(
     # the per-band apex offsets reflect the true skew.  This only feeds the
     # estimator — the five gates still validate its output, and frame/gap
     # detection above is untouched.
-    rot_input = orig_arr
+    # Z1 fusion: the estimator reads only the two cross-axis band
+    # projections, so compute those in f64 on the original and apply the
+    # box cumsum in 1D — mathematically identical to the former 2D pass,
+    # without materialising the smoothed 2D image (see
+    # _rotation_presmooth_band_projections).  Fallback (kernel disabled or
+    # under-resolved cross axis) keeps the plain-projection estimator,
+    # matching the former rot_input = orig_arr behaviour.  The kernel is
+    # clamped to the scan length below: the former 2D cumsum with k > scan
+    # still emitted a scan-length result (extremely wide smoothing), while
+    # the clamped k = scan (odd) preserves length with one fewer tap —
+    # a bounded difference reachable only when scan < 15 or a single gap
+    # spans the full width, still guarded by the five safety gates.
     gap_widths = [re - le for le, re in orig_edges if re > le]
     if gap_widths:
         rot_kernel = max(15, int(round(float(np.median(gap_widths)))))
     else:
         rot_kernel = max(15, int(round(0.06 * (orig_w if is_horizontal else orig_h))))
-    if rot_kernel > 3:
+    cross_size = orig_h if is_horizontal else orig_w
+    scan_size = orig_w if is_horizontal else orig_h
+    if rot_kernel > 3 and cross_size >= 10:
         if rot_kernel % 2 == 0:
             rot_kernel += 1
-        half = rot_kernel // 2
-        work = orig_arr.astype(np.float32)
-        if is_horizontal:
-            ap = np.pad(work, ((0, 0), (half, half)), mode="edge")
-            c = np.concatenate(
-                [np.zeros_like(ap[:, :1]), np.cumsum(ap, axis=1)], axis=1
+        rot_kernel = min(rot_kernel, scan_size if scan_size % 2 == 1 else scan_size - 1)
+        if rot_kernel > 3:
+            rotation_est = _estimate_rotation_from_projections(
+                _rotation_presmooth_band_projections(
+                    orig_arr, rot_kernel, is_horizontal
+                ),
+                n_frames,
+                scan_size,
+                cross_size,
+                rotation_mode,
             )
-            rot_input = ((c[:, rot_kernel:] - c[:, :-rot_kernel]) / rot_kernel).astype(np.float32)
         else:
-            ap = np.pad(work, ((half, half), (0, 0)), mode="edge")
-            c = np.concatenate(
-                [np.zeros_like(ap[:1, :]), np.cumsum(ap, axis=0)], axis=0
+            rotation_est = estimate_rotation_with_diagnostics(
+                orig_arr, n_frames, orig_w, orig_h, is_horizontal, rotation_mode
             )
-            rot_input = ((c[rot_kernel:, :] - c[:-rot_kernel, :]) / rot_kernel).astype(np.float32)
-
-    rotation_est = estimate_rotation_with_diagnostics(
-        rot_input, n_frames, orig_w, orig_h, is_horizontal, rotation_mode
-    )
+    else:
+        rotation_est = estimate_rotation_with_diagnostics(
+            orig_arr, n_frames, orig_w, orig_h, is_horizontal, rotation_mode
+        )
     crop_angle = round(float(rotation_est.angle), 2)
 
     for fr in frames:
