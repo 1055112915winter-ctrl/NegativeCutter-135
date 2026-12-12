@@ -38,9 +38,10 @@ relative (see ``is_significant_change``; the bench itself only reports
 numbers).
 
 Correctness gate: the fixed-frames result for each non-smoke input is
-compared against the golden JSON for that file (135:
-``tests/fixtures/135_edge_truth.json``, 120:
-``tests/fixtures/120_edge_truth.json``). Frame count and every gap and
+compared against the golden JSON entry recorded for that file
+(``tests/fixtures/135_edge_truth.json`` / ``120_edge_truth.json``;
+SHD4001's entry lives in the 135 file, so its fixed call and gate point
+there). Frame count and every gap and
 long edge must sit inside the recorded bands -- i.e. drift > 0 px outside
 the bands fails the bench and forces a non-zero exit. An input with no
 golden entry (the 472 MP JPG is in neither file) skips its gate with an
@@ -94,10 +95,15 @@ TIMED_STAGES = (
     STAGE_ANALYZE_AUTO,
 )
 
-# How the fixed-frames call is made per format. These mirror the golden
-# annotation calls in tests/test_135_pixel_accuracy.py (135, fixed 6) and
-# tests/test_medium_format_pixel_accuracy.py (120, auto with no aspect
-# hint) so gate results are comparable with the test suite.
+# How the fixed-frames call is made per golden identity. These mirror the
+# annotation calls in tests/test_135_pixel_accuracy.py (135 identity, fixed
+# 6) and tests/test_medium_format_pixel_accuracy.py (120 identity, auto
+# with no aspect hint) so gate results are comparable with the test suite.
+# SHD4001's golden entry lives in 135_edge_truth.json (its edges were
+# annotated through the 135 pipeline), so its bench identity is "135":
+# review option (a) gates it with the 135 annotation call rather than the
+# auto-routed 120 call, which resolves to the 135 pipeline at 12 frames
+# and matches no recorded band.
 FIXED_CALLS = {
     "135": dict(expected_frames=6, aspect_ratio=3 / 2, film_format="35mm"),
     "120": dict(expected_frames=0, aspect_ratio=None, film_format=None),
@@ -107,13 +113,21 @@ FIXED_CALLS = {
 AUTO_CALL = dict(expected_frames=0, aspect_ratio=None, film_format=None)
 
 
-class BenchInput(namedtuple("BenchInput", ["fmt", "relpath", "truth_file", "smoke"])):
+class BenchInput(namedtuple("BenchInput", ["fmt", "relpath", "truth_file", "smoke", "gate_fmt"])):
     __slots__ = ()
+
+    def __new__(cls, fmt, relpath, truth_file, smoke, gate_fmt=None):
+        # gate_fmt defaults to the input format; SHD4001 overrides it to
+        # "135" because its golden entry lives in the 135 truth file.
+        return super().__new__(cls, fmt, relpath, truth_file, smoke, gate_fmt or fmt)
 
 
 BENCH_INPUTS = (
     BenchInput("135", "Image 1  2 4 6 9.jpg", "135_edge_truth.json", False),
-    BenchInput("120", "SHD4001.tif", "120_edge_truth.json", False),
+    # SHD4001 is a 120 scan, but its golden entry is recorded in
+    # 135_edge_truth.json via the 135 annotation call; gating identity
+    # follows the golden, the input label stays 120.
+    BenchInput("120", "SHD4001.tif", "135_edge_truth.json", False, gate_fmt="135"),
     BenchInput("smoke", "rgb16.tif", None, True),
 )
 
@@ -349,7 +363,7 @@ def main(argv=None) -> int:
                 gate_reason = f"no golden entry for {label} in {spec.truth_file}; gate skipped"
         print(f"[bench] {label} ({spec.fmt}) gate: {gate_reason}", file=sys.stderr)
 
-        fixed_kwargs = FIXED_CALLS.get(spec.fmt, AUTO_CALL) if not spec.smoke else AUTO_CALL
+        fixed_kwargs = FIXED_CALLS.get(spec.gate_fmt, AUTO_CALL) if not spec.smoke else AUTO_CALL
         stage_funcs = {
             STAGE_LOAD_MEAN: make_load_fn(path, "mean"),
             STAGE_LOAD_MAX: make_load_fn(path, "max"),
