@@ -58,28 +58,18 @@ def _grayscale_2d(arr: np.ndarray, channel_mode: str = "mean") -> np.ndarray:
         if arr.shape[2] >= 3:
             rgb = arr[:, :, :3]
             if arr.dtype == np.uint8:
+                # Return the unnormalised 2D reduction only.  The legacy
+                # float path normalised by the global maximum *after*
+                # bright-band suppression in ``_stretch_uint8`` (that is
+                # what keeps a leak band holding the global maximum from
+                # rescaling the whole scan), so the scaling must not
+                # happen here.  uint8 values are exact in float32, and
+                # normalising a float32 2D face downstream reproduces the
+                # legacy result bit-for-bit while only the 2D reduction
+                # (not the full RGB scan) is copied to float.
                 if channel_mode == "max":
-                    reduced = rgb.max(axis=2)
-                else:
-                    # The legacy float path normalised the float32 mean by
-                    # its own (non-integer) global maximum, so an integer
-                    # mean scaled by an integer peak would drift; keep the
-                    # float32 mean and normalise it exactly as before.
-                    reduced = rgb.astype(np.float32).mean(axis=2)
-                    peak = float(reduced.max()) if reduced.size else 0.0
-                    if peak <= 0:
-                        return np.zeros(reduced.shape, dtype=np.uint8)
-                    return ((reduced / peak) * 255.0).astype(np.uint8)
-                # The legacy float path normalised by the global maximum
-                # (``v / max * 255``) before truncating to uint8, so a dark
-                # scan whose brightest pixel is <255 still maps to 255.
-                # Reproduce that scaling here: uint8 values are exact in
-                # float32, so the result is bit-identical while only the
-                # 2D reduction (not the full RGB scan) is copied to float.
-                peak = int(reduced.max()) if reduced.size else 0
-                if peak <= 0:
-                    return np.zeros(reduced.shape, dtype=np.uint8)
-                return ((reduced.astype(np.float32) / peak) * 255.0).astype(np.uint8)
+                    return rgb.max(axis=2).astype(np.float32)
+                return rgb.astype(np.float32).mean(axis=2)
             rgb = rgb.astype(np.float32)
             if channel_mode == "max":
                 return rgb.max(axis=2)
