@@ -41,8 +41,10 @@ for pattern in \
   test_property_boundaries_corners.py \
   test_package_app.py \
   test_polaroid.py \
+  test_property_batch.py \
   test_property_hairs.py \
   test_property_polaroid_parity.py \
+  test_property_zoom_parse.py \
   test_refine_boundary_pairs.py \
   test_rotation_safety.py \
   test_routing_signal_features.py \
@@ -74,3 +76,4 @@ python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_preview_a
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_preview_runtime.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_process_pipeline.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_recognition_progress.lua
+python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_property_parse.lua
