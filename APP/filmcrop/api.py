@@ -147,7 +147,8 @@ def _crop_instant_frames(image_path: str, frames: list, output_dir: str,
     from PIL import Image
 
     from negativecutter_core.polaroid import (
-        bottom_border_rotation,
+        best_border_rotation,
+        card_border_rotation,
         quad_output_size,
         rectify_card,
         rectify_points,
@@ -186,7 +187,18 @@ def _crop_instant_frames(image_path: str, frames: list, output_dir: str,
             card_w, card_h = quad_output_size(card_quad)
             photo_in_card = rectify_points(
                 frame["photoBox"], card_quad, card_w, card_h)
-            rotation = bottom_border_rotation(photo_in_card, card_h, card_w)
+            if target == "card":
+                probe_card = crop_arr
+            else:
+                probe_h = 480
+                probe_w = max(2, int(round(probe_h * card_w / max(card_h, 1))))
+                probe_card = rectify_card(arr, card_quad, probe_w, probe_h)
+            rotation = best_border_rotation(probe_card, photo_in_card,
+                                            card_h, card_w)
+            if rotation:
+                crop_arr = np.rot90(crop_arr, rotation)
+        elif frame.get("corners"):
+            rotation = card_border_rotation(crop_arr)
             if rotation:
                 crop_arr = np.rot90(crop_arr, rotation)
         crop = Image.fromarray(crop_arr)

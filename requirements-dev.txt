@@ -13,3 +13,4 @@ macholib==1.16.4
 packaging==26.3
 pyinstaller-hooks-contrib==2026.7
 setuptools==84.0.0
+hypothesis==6.173.2
