@@ -31,7 +31,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from negativecutter_core.detector import find_boundaries
+from negativecutter_core.detector import _find_local_peaks, find_boundaries
 from negativecutter_core.polaroid import _order_corners, rectify_card
 
 
@@ -41,6 +41,23 @@ def _expected_len(ef, size):
     if ef <= 0:
         return 2
     return min(ef, size) + 1
+
+
+class TestPlateauBoundaries(unittest.TestCase):
+    def test_flat_gap_beats_weak_single_pixel_noise(self):
+        for mode, sign in (("peak", 1), ("valley", -1)):
+            for width in range(1, 17):
+                with self.subTest(mode=mode, width=width):
+                    signal = np.full(201, 0.5)
+                    start = 100 - (width - 1) // 2
+                    signal[start:start + width] += sign * 0.5
+                    signal[113] += sign * 0.005
+                    self.assertEqual(find_boundaries(signal, 2, 201, mode), [0, 100, 201])
+
+    def test_only_interior_extrema_count(self):
+        signal = np.array([4, 4, 0, 0, 2, 2, 3, 3, 3, 1, 2, 1, 1], dtype=np.uint8)
+        self.assertEqual(_find_local_peaks(signal), [7, 10])
+        self.assertEqual(_find_local_peaks(signal, "valley"), [2, 9])
 
 
 class TestFindBoundariesProperty(unittest.TestCase):

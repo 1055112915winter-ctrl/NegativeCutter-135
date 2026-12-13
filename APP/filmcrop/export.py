@@ -234,11 +234,7 @@ def render_instant(source_array: np.ndarray, frame: dict, crop_target: str) -> n
         # A requested borderless crop is impossible without a photo quad.
         return None
     quad = np.asarray(quad, dtype=np.float64)
-    if quad.shape != (4, 2) or not np.isfinite(quad).all():
-        raise ValueError("invalid polaroid corner metadata")
-    edges = np.linalg.norm(np.roll(quad, -1, axis=0) - quad, axis=1)
-    out_w = int(round(max(edges[0], edges[2])))
-    out_h = int(round(max(edges[1], edges[3])))
+    out_w, out_h = quad_output_size(quad)
     if out_w < 2 or out_h < 2:
         return None
     instant_array = rectify_card(source_array, quad, out_w, out_h)

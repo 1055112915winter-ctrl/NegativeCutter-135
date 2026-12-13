@@ -71,6 +71,23 @@ def make_strip_with_scratch():
 
 
 class MultibandConsensus135Tests(unittest.TestCase):
+    def test_small_previews_keep_ordered_cross_edges(self):
+        strip = Image.fromarray(make_strip_with_scratch()[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "窄 135.tif")
+            for height in (16, 24, 32):
+                preview = strip.resize((9 * height, height))
+                for vertical in (False, True):
+                    with self.subTest(height=height, vertical=vertical):
+                        image = preview.transpose(Image.Transpose.ROTATE_90) if vertical else preview
+                        image.save(path)
+                        result = analyze_image(
+                            path, expected_frames=FRAMES, original_path=path,
+                            aspect_ratio=1.5, film_format="35mm",
+                        )
+                        near, far = result["debug"]["longEdges"]
+                        self.assertTrue(0 <= near < far <= height, (near, far))
+
     def test_scratch_in_one_band_does_not_move_edge(self):
         img, gaps = make_strip_with_scratch()
         with tempfile.TemporaryDirectory() as tmp:

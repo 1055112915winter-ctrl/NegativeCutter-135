@@ -176,9 +176,7 @@ def _crop_instant_frames(image_path: str, frames: list, output_dir: str,
         q = np.asarray(quad, dtype=np.float64)
         if q.shape != (4, 2):
             continue
-        edges = np.linalg.norm(np.roll(q, -1, axis=0) - q, axis=1)
-        w = int(round(max(edges[0], edges[2])))
-        h = int(round(max(edges[1], edges[3])))
+        w, h = quad_output_size(q)
         if w < 2 or h < 2:
             continue
         crop_arr = rectify_card(arr, q, w, h)

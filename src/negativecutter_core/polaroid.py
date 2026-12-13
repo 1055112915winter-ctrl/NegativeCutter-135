@@ -751,11 +751,22 @@ def detect_polaroid_cards(arr: np.ndarray, *, max_dim: int = 3000,
     return cards
 
 
+def _ordered_convex_quad(corners):
+    """Use the same corner cycle for sizing and perspective transforms."""
+    points = np.asarray(corners, dtype=np.float64)
+    if points.shape != (4, 2) or not np.isfinite(points).all():
+        raise ValueError("invalid polaroid corner metadata")
+    ordered = _order_corners(points)
+    if not cv2.isContourConvex(ordered.astype(np.float32)):
+        raise ValueError("polaroid corners must form a strictly convex quadrilateral")
+    return ordered
+
+
 def rectify_card(image: np.ndarray, corners: np.ndarray,
                  out_w: int, out_h: int, *,
                  interpolation: int = cv2.INTER_CUBIC) -> np.ndarray:
     """Perspective-warp a quad to out_w x out_h with selectable interpolation."""
-    src = _order_corners(corners).astype(np.float64)
+    src = _ordered_convex_quad(corners)
     # Work on a padded bounding-box crop: warpPerspective rejects inputs or
     # outputs beyond 32767 px, and cropping first keeps memory bounded.
     pad = 4
@@ -772,6 +783,7 @@ def rectify_card(image: np.ndarray, corners: np.ndarray,
 
 
 def _quad_output_size(quad: np.ndarray, portrait: bool = True) -> tuple[int, int]:
+    quad = _ordered_convex_quad(quad)
     edges = np.linalg.norm(np.roll(quad, -1, axis=0) - quad, axis=1)
     w = int(round(max(edges[0], edges[2])))
     h = int(round(max(edges[1], edges[3])))
@@ -791,7 +803,7 @@ def rectify_points(points, corners: np.ndarray,
     this applies the same homography to the photo quad so border widths can
     be measured in card-crop pixels.
     """
-    src = _order_corners(corners).astype(np.float32)
+    src = _ordered_convex_quad(corners).astype(np.float32)
     dst = np.array([[0, 0], [out_w - 1, 0],
                     [out_w - 1, out_h - 1], [0, out_h - 1]], np.float32)
     matrix = cv2.getPerspectiveTransform(src, dst)

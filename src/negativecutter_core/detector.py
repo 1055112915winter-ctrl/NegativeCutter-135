@@ -58,18 +58,18 @@ def _grayscale_2d(arr: np.ndarray, channel_mode: str = "mean") -> np.ndarray:
         if arr.shape[2] >= 3:
             rgb = arr[:, :, :3]
             if arr.dtype == np.uint8:
-                # Return the unnormalised 2D reduction only.  The legacy
-                # float path normalised by the global maximum *after*
-                # bright-band suppression in ``_stretch_uint8`` (that is
-                # what keeps a leak band holding the global maximum from
-                # rescaling the whole scan), so the scaling must not
-                # happen here.  uint8 values are exact in float32, and
-                # normalising a float32 2D face downstream reproduces the
-                # legacy result bit-for-bit while only the 2D reduction
-                # (not the full RGB scan) is copied to float.
+                # Accumulate in one float plane. All uint8 sums (0..765)
+                # are exact, including before the final float32 division.
+                # Global normalization must still follow bright-band masking.
+                plane = rgb[..., 0].astype(np.float32)
                 if channel_mode == "max":
-                    return rgb.max(axis=2).astype(np.float32)
-                return rgb.astype(np.float32).mean(axis=2)
+                    np.maximum(plane, rgb[..., 1], out=plane)
+                    np.maximum(plane, rgb[..., 2], out=plane)
+                else:
+                    plane += rgb[..., 1]
+                    plane += rgb[..., 2]
+                    plane /= 3
+                return plane
             rgb = rgb.astype(np.float32)
             if channel_mode == "max":
                 return rgb.max(axis=2)
@@ -306,18 +306,18 @@ def _load_pillow_image_array(
     luma mean for colour input; grayscale sources are unaffected.
     """
     with Image.open(path) as img:
-        if img.mode in ("I;16", "I;16B", "I;16N", "I"):
-            arr = np.array(img)
-        elif img.mode != "L":
-            if channel_mode == "max":
-                arr = np.array(img.convert("RGB"))
-            else:
-                arr = np.array(img.convert("L"))
-        else:
-            arr = np.array(img)
-
+        arr = _read_pillow_pixels(img, channel_mode)
     return _stretch_uint8(arr, contrast_enhance, channel_mode=channel_mode,
                           suppress_bright_bands=suppress_bright_bands)
+
+
+def _read_pillow_pixels(img, channel_mode):
+    """Decode before masking, bit-depth conversion or contrast stretching."""
+    if img.mode in ("I;16", "I;16B", "I;16N", "I", "L"):
+        return np.array(img)
+    if channel_mode == "max":
+        return np.asarray(img if img.mode == "RGB" else img.convert("RGB"))
+    return np.array(img.convert("L"))
 
 
 def _load_pillow_image_arrays_both(
@@ -398,17 +398,6 @@ def _load_image_array(
     return (arr, loader) if return_loader else arr
 
 
-def _is_color_image_path(path: str) -> bool:
-    """Cheap colour probe via the container mode (no pixel decode)."""
-    if Path(path).suffix.lower() == ".dng":
-        return False
-    try:
-        with Image.open(path) as img:
-            return img.mode not in ("1", "L", "LA", "I", "I;16", "I;16B", "I;16N")
-    except Exception:
-        return False
-
-
 def _validate_dng_decode_size(
     decoded_width: int,
     decoded_height: int,
@@ -438,22 +427,20 @@ def _validate_dng_decode_size(
 
 
 def _find_local_peaks(signal, mode="peak"):
-    """Find all local maxima (or minima for valley mode) in a 1D signal.
+    """Return interior extrema, rounding flat runs down to their left midpoint."""
+    values = np.asarray(signal)
+    # Consecutive changes bracket one constant run [left + 1, right].
+    # Compare directly to avoid unsigned subtraction and exclude end runs.
+    changes = np.flatnonzero(values[1:] != values[:-1])
+    left, right = changes[:-1], changes[1:]
+    level = values[right]
+    compare = np.greater if mode == "peak" else np.less
+    extrema = compare(level, values[left]) & compare(level, values[right + 1])
+    return ((left[extrema] + 1 + right[extrema]) // 2).tolist()
 
-    Returns a list of indices where the signal has a local extremum.
-    These are points that are strictly higher (peak) or lower (valley)
-    than both of their immediate neighbours.
-    """
-    n = len(signal)
-    peaks = []
-    for i in range(1, n - 1):
-        if mode == "peak":
-            if signal[i] > signal[i - 1] and signal[i] > signal[i + 1]:
-                peaks.append(i)
-        else:
-            if signal[i] < signal[i - 1] and signal[i] < signal[i + 1]:
-                peaks.append(i)
-    return peaks
+
+def _contrast_radius(step):
+    return max(8, min(200, int(step * 0.08)))
 
 
 def _local_contrast(signal, idx, mode="peak", radius=None):
@@ -466,12 +453,13 @@ def _local_contrast(signal, idx, mode="peak", radius=None):
     enough weight to suppress frame-content artefacts without letting it
     override genuinely brighter gap candidates.
 
-    ``radius`` defaults to ~8 % of the expected frame step when passed as
-    ``None``; the caller should compute it from ``pstep`` to keep the scoring
-    scale-invariant across different scan resolutions.
+    Callers with a known frame step supply its radius. Otherwise treat
+    the signal as one frame step.
 
     Returns a dimensionless score where higher = more gap-like.
     """
+    if radius is None:
+        radius = _contrast_radius(len(signal))
     val = float(signal[idx])
     left_baseline = float(np.min(signal[max(0, idx - radius):idx + 1]))
     right_baseline = float(np.min(signal[idx:min(len(signal), idx + radius + 1)]))
@@ -520,7 +508,7 @@ def find_boundaries(arr, expected_frames, size, mode="valley"):
     all_peaks = _find_local_peaks(arr, mode)
 
     # Scale-invariant radius: ~8 % of per-frame step, clamped to [8, 200]
-    lc_radius = max(8, min(200, int(pstep * 0.08)))
+    lc_radius = _contrast_radius(pstep)
 
     boundaries = [0]
     for f in range(1, expected_frames):
@@ -615,7 +603,10 @@ def _enforce_boundary_consistency(boundaries, all_peaks, size, expected_frames):
 
 
 def evaluate_uniformity(boundaries):
-    """Score how evenly spaced boundaries are."""
+    """Score alternating frame and gap widths. Only gaps may be empty."""
+    for i, (left, right) in enumerate(zip(boundaries, boundaries[1:])):
+        if right < left or (i % 2 == 0 and right == left):
+            return float("inf")
     widths = [boundaries[i + 1] - boundaries[i] for i in range(len(boundaries) - 1)]
     if not widths:
         return float("inf")
@@ -935,12 +926,12 @@ def _refine_boundary_pairs(proj, gap_edges, expected_frames, size, mode):
 
     ``mode`` is accepted for interface symmetry with the caller; the
     objective is signal-agnostic (displacement + width penalty only), so
-    polarity does not matter here.  Monotonicity and ``le < re`` are enforced
-    against already-refined previous gaps and the original next gap.
+    polarity does not matter here. Normalize reversed endpoints before
+    refinement, retaining zero-width fallback gaps as valid inputs.
     """
-    n_gaps = len(gap_edges)
-    if n_gaps == 0 or expected_frames < 3:
-        return list(gap_edges)
+    gap_edges = [(le, re) if le <= re else (re, le) for le, re in gap_edges]
+    if not gap_edges or expected_frames < 3:
+        return gap_edges
 
     n_frames = expected_frames
     pstep = size / expected_frames
@@ -1850,6 +1841,46 @@ def _detect_scan_edge(
     return None
 
 
+def _thumbnail_gaps(edges, scale, size):
+    """Keep one pixel per frame, then reserve pixels for the widest real gaps."""
+    scaled = [(int(a * scale), int(b * scale)) for a, b in edges]
+    frames = len(edges) + 1
+    if scale >= 1 or size < frames:
+        return scaled
+    positive = [i for i, (a, b) in enumerate(edges) if b > a]
+    positive.sort(key=lambda i: edges[i][1] - edges[i][0], reverse=True)
+    reserved = set(positive[:size - frames])
+    remaining = frames + len(reserved)
+    cursor = 0
+    for i, (left, right) in enumerate(scaled):
+        remaining -= 1
+        left = min(max(cursor + 1, left), size - remaining)
+        width = int(i in reserved)
+        remaining -= width
+        right = min(max(left + width, right), size - remaining)
+        scaled[i] = (left, right)
+        cursor = right
+    return scaled
+
+
+def _fit_thumbnail_frames(frames, gaps, horizontal, width, height):
+    """Aspect fitting rounds again. Keep preview pixels inside their frame slots."""
+    size, cross = (width, height) if horizontal else (height, width)
+    start, end = ("left", "right") if horizontal else ("top", "bottom")
+    near, far = ("top", "bottom") if horizontal else ("left", "right")
+    for i, frame in enumerate(frames):
+        lo = gaps[i - 1][1] if i else 0
+        hi = gaps[i][0] if i < len(gaps) else size
+        if hi <= lo:
+            # Fewer pixels than frames: adjacent frames must share a pixel.
+            lo = min(max(lo, 0), size - 1)
+            hi = lo + 1
+        frame[start] = min(max(frame[start], lo), hi - 1)
+        frame[end] = min(max(frame[end], frame[start] + 1), hi)
+        frame[near] = min(max(frame[near], 0), cross - 1)
+        frame[far] = min(max(frame[far], frame[near] + 1), cross)
+
+
 def build_frames(
     gap_edges,
     width,
@@ -1986,6 +2017,8 @@ def _compute_frame_width_cv(edges, scan_size):
     """Coefficient of variation for frame widths; penalises over-segmentation."""
     boundaries = [0]
     for le, re in edges:
+        if re < le:
+            return float("inf")
         boundaries.append(le)
         boundaries.append(re)
     boundaries.append(scan_size)
@@ -2924,13 +2957,19 @@ def analyze_image_120(
     are present.
     """
     arr = _load_image_array(image_path, contrast_enhance=False)
+    return _analyze_120_array(arr, image_path, original_path, aspect_ratio_hint,
+                              expected_frames_hint, film_format, route_reason)
+
+
+def _analyze_120_array(arr, image_path, original_path, aspect_ratio_hint,
+                       expected_frames_hint, film_format, route_reason):
     thumb_h, thumb_w = arr.shape
     is_horizontal = thumb_w >= thumb_h
 
     # Use original if available (same scaling logic as 135 branch)
     orig_arr = arr
     orig_h, orig_w = thumb_h, thumb_w
-    if original_path:
+    if original_path and original_path != image_path:
         try:
             orig_arr = _load_image_array(original_path, contrast_enhance=False)
             orig_h, orig_w = orig_arr.shape
@@ -3040,7 +3079,8 @@ def analyze_image_120(
     )
 
     # Scale back to thumbnail
-    chosen_edges = [(int(le * scan_scale), int(re * scan_scale)) for le, re in orig_edges]
+    thumb_scan = thumb_w if is_horizontal else thumb_h
+    chosen_edges = _thumbnail_gaps(orig_edges, scan_scale, thumb_scan)
     long_edges = (
         int(orig_long_edges[0] * cross_scale),
         int(orig_long_edges[1] * cross_scale),
@@ -3059,6 +3099,9 @@ def analyze_image_120(
         chosen_edges, thumb_w, thumb_h, is_horizontal, long_edges,
         first_offset, last_offset,
     )
+
+    if scan_scale < 1 or cross_scale < 1:
+        _fit_thumbnail_frames(frames, chosen_edges, is_horizontal, thumb_w, thumb_h)
 
     # Override relative coords with original precision
     n = len(frames) - 1
@@ -3322,6 +3365,54 @@ def _analyze_image_instant(
     }
 
 
+def _route_strip(arr, expected_frames, film_format):
+    thumb_h, thumb_w = arr.shape
+    is_horizontal = thumb_w >= thumb_h
+    # P1-5: in fully automatic mode (no explicit format, no frame count),
+    # probe the projection for signal features (frame pitch vs film
+    # cross-span, gap quality) so the router can fix the two systematic
+    # misroutes of the raw strip ratio.  Any probe failure leaves
+    # signal=None and the legacy geometric conclusion untouched.
+    probe = None
+    if expected_frames <= 0 and not normalize_format_code(film_format):
+        try:
+            probe = _probe_routing_signal(arr, is_horizontal)
+        except Exception:
+            probe = None
+    return _should_use_120(
+        thumb_w,
+        thumb_h,
+        expected_frames,
+        film_format,
+        signal=probe,
+    )
+
+
+def _load_pillow_strip(path, same_source, expected_frames, film_format):
+    """Route on luminance; only decode RGB for the selected 135 source."""
+    rgb = None
+    with Image.open(path) as img:
+        raw = _read_pillow_pixels(img, "mean")
+        arr = _stretch_uint8(raw, suppress_bright_bands=True)
+        use_120, reason = _route_strip(arr, expected_frames, film_format)
+        if use_120:
+            return _stretch_uint8(raw, contrast_enhance=False), None, True, reason
+        del raw
+        color = img.mode not in ("L", "I", "I;16", "I;16B", "I;16N", "1", "LA")
+        if same_source and color:
+            try:
+                rgb = _read_pillow_pixels(img, "max")
+            except (OSError, ValueError, MemoryError):
+                # Luminance is still usable if RGB conversion fails.
+                pass
+    # Release the Pillow raster before allocating a full float32 plane.
+    del img
+    maximum = None
+    if rgb is not None:
+        maximum = _stretch_uint8(rgb, channel_mode="max", suppress_bright_bands=True)
+    return arr, maximum, False, reason
+
+
 def analyze_image(
     image_path: str,
     expected_frames: int = 6,
@@ -3364,56 +3455,51 @@ def analyze_image(
     """
     t0 = time.time()
 
-    arr, input_loader = _load_image_array(image_path, return_loader=True, suppress_bright_bands=True)
-    thumb_h, thumb_w = arr.shape
-    is_horizontal = thumb_w >= thumb_h
-
-    # ------------------------------------------------------------------
-    # Instant film (Instax / polaroid cards on a scanner bed) branch:
-    # the strip model does not apply — cards are bright quads detected
-    # by negativecutter_core.polaroid.
-    # ------------------------------------------------------------------
-    if format_family(film_format) == "instant":
-        return _analyze_image_instant(
-            arr,
-            original_path,
-            thumb_w,
-            thumb_h,
-            film_format,
-            include_review_frames,
-            t0,
-        )
-
-    # ------------------------------------------------------------------
-    # 120 medium-format branch (whole-roll scans, no sprocket holes)
-    # ------------------------------------------------------------------
-    # P1-5: in fully automatic mode (no explicit format, no frame count),
-    # probe the projection for signal features (frame pitch vs film
-    # cross-span, gap quality) so the router can fix the two systematic
-    # misroutes of the raw strip ratio.  Any probe failure leaves
-    # signal=None and the legacy geometric conclusion untouched.
-    probe = None
-    if expected_frames <= 0 and not normalize_format_code(film_format):
-        try:
-            probe = _probe_routing_signal(arr, is_horizontal)
-        except Exception:
-            probe = None
-    use_120, route_reason = _should_use_120(
-        thumb_w,
-        thumb_h,
-        expected_frames,
-        film_format,
-        signal=probe,
-    )
-    if use_120:
+    # Explicit 120 routing is independent of dimensions. Skip the
+    # contrast-enhanced routing image: this pipeline uses raw luminance.
+    family = format_family(film_format)
+    if family == "120":
         return analyze_image_120(
             image_path,
             original_path,
             aspect_ratio,
             expected_frames_hint=expected_frames if expected_frames > 0 else None,
             film_format=film_format,
-            route_reason=route_reason,
+            route_reason="explicit_format",
         )
+
+    same_source = not original_path or original_path == image_path
+    orig_arr_max = None
+    if family != "instant" and Path(image_path).suffix.lower() != ".dng":
+        input_loader = "pillow"
+        arr, orig_arr_max, use_120, route_reason = _load_pillow_strip(
+            image_path, same_source, expected_frames, film_format
+        )
+        if use_120:
+            return _analyze_120_array(arr, image_path, original_path, aspect_ratio,
+                                      None, film_format, route_reason)
+    else:
+        arr, input_loader = _load_image_array(
+            image_path, return_loader=True, suppress_bright_bands=True
+        )
+        if family == "instant":
+            return _analyze_image_instant(
+                arr, original_path, arr.shape[1], arr.shape[0], film_format,
+                include_review_frames, t0,
+            )
+        use_120, route_reason = _route_strip(arr, expected_frames, film_format)
+        if use_120:
+            return analyze_image_120(
+                image_path,
+                original_path,
+                aspect_ratio,
+                expected_frames_hint=expected_frames if expected_frames > 0 else None,
+                film_format=film_format,
+                route_reason=route_reason,
+            )
+
+    thumb_h, thumb_w = arr.shape
+    is_horizontal = thumb_w >= thumb_h
 
     # ------------------------------------------------------------------
     # Always run detection on the original image when available
@@ -3422,12 +3508,7 @@ def analyze_image(
     orig_arr = arr
     orig_h, orig_w = thumb_h, thumb_w
     orig_loader = input_loader
-    orig_path_used = image_path
-
-    # PERF-OPT-001: when an original is supplied, decode it once and derive
-    # both channel candidates from that single decode (mean now, max below).
-    orig_arr_max = None
-    if original_path:
+    if not same_source:
         try:
             # P1-6: leak masking happens inside the loader, before the
             # percentile stretch (post-stretch the leak/plateau gap is gone).
@@ -3435,7 +3516,6 @@ def analyze_image(
                 original_path, suppress_bright_bands=True
             )
             orig_h, orig_w = orig_arr.shape
-            orig_path_used = original_path
         except Exception:
             pass
 
@@ -3471,20 +3551,6 @@ def analyze_image(
     # final score (shape first, variance as tiebreak) to take over.
     # ------------------------------------------------------------------
     channel_mode = "mean"
-    if orig_arr_max is None and not original_path and _is_color_image_path(orig_path_used):
-        # No separate original: the thumbnail decode at entry was mean-only,
-        # so derive the max candidate from one further decode-path call
-        # (this is the image_path===orig_path_used case the legacy code
-        # paid a second full decode for as well).
-        try:
-            # P0-6 candidate; P1-6 masking applies here too so the mask always
-            # matches whichever channel array wins.
-            orig_arr_max = _load_image_array(
-                orig_path_used, channel_mode="max", suppress_bright_bands=True
-            )
-        except Exception:
-            orig_arr_max = None
-
     if is_horizontal:
         orig_projection = np.mean(orig_arr, axis=0) / 255.0
     else:
@@ -3672,11 +3738,15 @@ def analyze_image(
             margin_diff > max(10, int(orig_cross_size * 0.02))
             and max(left_margin, right_margin) > 5
         )
+        # Mirroring a margin at or beyond the midpoint collapses or
+        # reverses the crop. Keep the refined edges in that case.
         if asymmetric:
             if near_long_conf >= _LONG_EDGE_CONF_HIGH and far_long_conf < _LONG_EDGE_CONF_LOW:
-                orig_long_edges = (left_margin, orig_cross_size - left_margin)
+                if 2 * left_margin < orig_cross_size:
+                    orig_long_edges = (left_margin, orig_cross_size - left_margin)
             elif far_long_conf >= _LONG_EDGE_CONF_HIGH and near_long_conf < _LONG_EDGE_CONF_LOW:
-                orig_long_edges = (right_margin, orig_cross_size - right_margin)
+                if 2 * right_margin < orig_cross_size:
+                    orig_long_edges = (right_margin, orig_cross_size - right_margin)
             # Both-high / both-low / mixed: keep the asymmetric edges as-is.
 
     # Zero-margin tightening: walk inward from the physical image edges to
@@ -3716,10 +3786,10 @@ def analyze_image(
     # can still carry a visible film-base tint.  Nudge inward a small fixed
     # distance to guarantee a clean content edge.
     _CROSS_SAFETY = max(12, int(orig_cross_size * 0.005))
-    orig_long_edges = (
-        min(orig_long_edges[0] + _CROSS_SAFETY, orig_cross_size - 1),
-        max(orig_long_edges[1] - _CROSS_SAFETY, 1),
-    )
+    # Keep the measured band when both margins would consume it.
+    near, far = orig_long_edges
+    if far - near > 2 * _CROSS_SAFETY:
+        orig_long_edges = (near + _CROSS_SAFETY, far - _CROSS_SAFETY)
 
     # Scan-edge detection on original image projection (use unsmoothed for sharper edges)
     first_offset_raw = _detect_scan_edge(orig_projection, chosen_mode, expected_frames, from_end=False)
@@ -3735,10 +3805,8 @@ def analyze_image(
     # ------------------------------------------------------------------
     # Scale all original coordinates back to thumbnail space
     # ------------------------------------------------------------------
-    def _scale_edges(edges, s):
-        return [(int(le * s), int(re * s)) for le, re in edges]
-
-    chosen_edges = _scale_edges(orig_chosen_edges, scan_scale)
+    thumb_scan = thumb_w if is_horizontal else thumb_h
+    chosen_edges = _thumbnail_gaps(orig_chosen_edges, scan_scale, thumb_scan)
     long_edges = (int(orig_long_edges[0] * cross_scale), int(orig_long_edges[1] * cross_scale))
     prev_long_edges = (int(orig_prev_long_edges[0] * cross_scale), int(orig_prev_long_edges[1] * cross_scale))
     first_offset = int(first_offset_raw * scan_scale) if first_offset_raw is not None else 0
@@ -3949,6 +4017,9 @@ def analyze_image(
 
         # Update thumbnail-space long edges for debug output
         long_edges = (int(orig_long_edges[0] * cross_scale), int(orig_long_edges[1] * cross_scale))
+
+    if scan_scale < 1 or cross_scale < 1:
+        _fit_thumbnail_frames(frames, chosen_edges, is_horizontal, thumb_w, thumb_h)
 
     rotation_estimate = estimate_rotation_with_diagnostics(
         orig_arr, expected_frames, orig_w, orig_h, is_horizontal, chosen_mode

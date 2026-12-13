@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from hypothesis import given, strategies as st
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +29,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from negativecutter_core.detector import gap_edges_from_boundaries
+from negativecutter_core import detector
 
 try:
     from negativecutter_core.detector import _refine_boundary_pairs
@@ -95,6 +97,33 @@ def interior_width_cv(edges):
 
 
 class RefineBoundaryPairsTests(unittest.TestCase):
+    @given(st.integers(1, 4000), st.sampled_from(["peak", "valley"]))
+    def test_default_radius_uses_signal_length(self, size, mode):
+        signal = np.linspace(0, 1, size)
+        radius = max(8, min(200, int(size * 0.08)))
+        self.assertEqual(
+            detector._local_contrast(signal, size // 2, mode),
+            detector._local_contrast(signal, size // 2, mode, radius),
+        )
+
+    @given(st.integers(1, 40), st.sampled_from([2, 3]))
+    def test_reversed_gap_refines_like_ordered_gap(self, width, frames):
+        tail = [(200, 200)] if frames == 3 else []
+        def refine(pair):
+            return _refine_boundary_pairs(
+                np.zeros(frames * 100), [pair] + tail, frames, frames * 100, "peak"
+            )
+        self.assertEqual(refine((100, 100 - width)), refine((100 - width, 100)))
+
+    @given(st.integers(1, 40))
+    def test_invalid_partitions_cannot_win_against_point_gaps(self, width):
+        for edges in ([(50, 50 - width), (90, 90)], [(50, 50 + width), (50, 90)]):
+            bounds = [0, *edges[0], *edges[1], 120]
+            self.assertEqual(detector.evaluate_uniformity(bounds), float("inf"))
+            self.assertEqual(detector._compute_frame_width_cv(edges, 120), float("inf"))
+        self.assertTrue(np.isfinite(detector.evaluate_uniformity([0, 50, 50, 120])))
+        self.assertTrue(np.isfinite(detector._compute_frame_width_cv([(50, 50)], 120)))
+
     def _require_impl(self):
         if _refine_boundary_pairs is None:
             self.fail("_refine_boundary_pairs is not implemented in detector.py yet")

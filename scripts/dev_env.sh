@@ -4,6 +4,8 @@ if [ -n "${NEGATIVECUTTER_PYTHON:-}" ]; then
   DEV_PYTHON="$NEGATIVECUTTER_PYTHON"
 elif [ -x "$ROOT/.venv/bin/python3" ]; then
   DEV_PYTHON="$ROOT/.venv/bin/python3"
+elif [ -x "$ROOT/.venv-build312/bin/python3" ]; then
+  DEV_PYTHON="$ROOT/.venv-build312/bin/python3"
 else
   DEV_PYTHON=$(command -v python3)
 fi

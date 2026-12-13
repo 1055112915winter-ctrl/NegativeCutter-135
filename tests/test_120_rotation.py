@@ -22,6 +22,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -32,7 +33,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from negativecutter_core.detector import analyze_image_120
+from negativecutter_core.detector import analyze_image, analyze_image_120
 
 
 FRAMES = 4
@@ -76,6 +77,59 @@ def rotated(img, deg):
 
 
 class MediumFormatRotationTests(unittest.TestCase):
+    def test_explicit_120_decodes_each_distinct_path_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            full = str(Path(tmp) / "原图 120.tif")
+            thumb = str(Path(tmp) / "缩略 图.tif")
+            image = Image.fromarray(rotated(make_120_strip(), ROTATION_DEG))
+            image.save(full)
+            image.resize((image.width // 2, image.height // 2)).save(thumb)
+            for source, original, paths in (
+                (full, full, [full]), (full, None, [full]), (thumb, full, [thumb, full])
+            ):
+                with self.subTest(paths=paths, original=original):
+                    with patch.object(Image, "open", wraps=Image.open) as opened:
+                        result = analyze_image(source, expected_frames=0,
+                                               original_path=original, film_format="6x6")
+                    self.assertEqual(result["frameCount"], FRAMES)
+                    self.assertAlmostEqual(result["cropAngle"], ROTATION_DEG, delta=0.5)
+                    self.assertEqual([c.args[0] for c in opened.call_args_list], paths)
+
+    def test_auto_120_reuses_unstretched_pixels(self):
+        strip = rotated(make_120_strip(), ROTATION_DEG)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "自动 120.tif")
+            for pixels in (strip, strip.astype(np.uint16) * 211, np.repeat(strip[..., None], 3, axis=2)):
+                with self.subTest(dtype=pixels.dtype, ndim=pixels.ndim):
+                    Image.fromarray(pixels).save(path)
+                    expected = analyze_image_120(path, original_path=path)
+                    with patch.object(Image, "open", wraps=Image.open) as opened:
+                        actual = analyze_image(path, expected_frames=0, original_path=path,
+                                               aspect_ratio=None)
+                    self.assertEqual(actual["frames"], expected["frames"])
+                    self.assertEqual(actual["cropAngle"], expected["cropAngle"])
+                    self.assertEqual(actual["debug"]["gapEdges"], expected["debug"]["gapEdges"])
+                    opened.assert_called_once_with(path)
+
+    def test_small_preview_keeps_positive_120_gaps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            full = str(Path(tmp) / "原图 120.tif")
+            thumb = str(Path(tmp) / "预览 120.tif")
+            image = Image.fromarray(make_120_strip())
+            image.save(full)
+            for width in range(2 * FRAMES - 1, 16):
+                with self.subTest(width=width):
+                    image.resize((width, 3)).save(thumb)
+                    result = analyze_image_120(thumb, original_path=full, film_format="6x6")
+                    gaps = result["debug"]["gapEdges"]
+                    self.assertEqual(len(gaps), FRAMES - 1)
+                    last = 0
+                    for left, right in gaps:
+                        self.assertLess(last, left)
+                        self.assertLess(left, right)
+                        last = right
+                    self.assertLess(last, width)
+
     def test_rotated_120_strip_angle_estimated(self):
         result = analyze(rotated(make_120_strip(), ROTATION_DEG))
         self.assertEqual(result.get("frameCount"), FRAMES, result.get("error"))

@@ -10,8 +10,10 @@ Target behavior (not yet implemented):
 
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from hypothesis import given, settings
@@ -94,6 +96,66 @@ def analyze_135(img):
 
 
 class MaxChannelProjectionTests(unittest.TestCase):
+    def test_same_source_135_decodes_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "反差 135.tif")
+            for fmt, count, mode, gap, content in (
+                ("35mm", FRAMES, "max", (220, 40, 40), (30, 120, 100)),
+                (None, 0, "mean", (230, 230, 230), (100, 100, 100)),
+            ):
+                Image.fromarray(make_color_strip(gap, content)).save(path)
+                for original in (None, path):
+                    with self.subTest(original=original, fmt=fmt):
+                        with patch.object(Image, "open", wraps=Image.open) as opened:
+                            result = analyze_image(path, count, original_path=original,
+                                                   film_format=fmt)
+                        self.assertEqual(result["debug"]["channelMode"], mode)
+                        self.assertEqual(result["frameCount"], FRAMES)
+                        opened.assert_called_once_with(path)
+
+    def test_small_thumbnail_preserves_gaps_and_relative_crops(self):
+        strip = make_color_strip((220, 40, 40), (30, 120, 100))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "原 图.tif")
+            thumb = str(Path(tmp) / "缩 图.tif")
+            for vertical in (False, True):
+                image = Image.fromarray(strip)
+                if vertical:
+                    image = image.transpose(Image.Transpose.ROTATE_90)
+                image.save(path)
+                full = analyze_image(path, FRAMES, original_path=path, film_format="35mm",
+                                     include_review_frames=True)
+                for size in (32, FRAMES):
+                    with self.subTest(vertical=vertical, size=size):
+                        image.resize((3, size) if vertical else (size, 3)).save(thumb)
+                        small = analyze_image(thumb, FRAMES, original_path=path,
+                                              film_format="35mm", include_review_frames=True)
+                        gaps = small["debug"]["gapEdges"]
+                        self.assertEqual(len(gaps), FRAMES - 1)
+                        for left, right in gaps:
+                            self.assertGreaterEqual(right - left, int(size > FRAMES))
+                        axis = ("top", "bottom") if vertical else ("left", "right")
+                        for i, (a, b) in enumerate(zip(full["frames"], small["frames"], strict=True)):
+                            for key in ("relativeLeft", "relativeRight", "relativeTop", "relativeBottom"):
+                                self.assertEqual(a[key], b[key])
+                            self.assertLess(b[axis[0]], b[axis[1]])
+                            self.assertGreaterEqual(b[axis[0]], gaps[i-1][1] if i else 0)
+                            self.assertLessEqual(b[axis[1]], gaps[i][0] if i < len(gaps) else size)
+
+    def test_single_pixel_cross_axis_remains_visible(self):
+        image = Image.fromarray(make_color_strip((220, 40, 40), (30, 120, 100)))
+        with tempfile.TemporaryDirectory() as tmp:
+            full = str(Path(tmp) / "原图.tif")
+            thumb = str(Path(tmp) / "极小预览.tif")
+            image.save(full)
+            image.resize((5, 1)).save(thumb)
+            result = analyze_image(thumb, FRAMES, original_path=full, film_format="35mm",
+                                   include_review_frames=True)
+            self.assertEqual(len(result["frames"]), FRAMES)
+            for frame in result["frames"]:
+                self.assertEqual((frame["top"], frame["bottom"]), (0, 1))
+                self.assertTrue(0 <= frame["left"] < frame["right"] <= 5)
+
     def test_debug_reports_channel_mode(self):
         img = make_color_strip(gap_rgb=(230, 230, 230), content_rgb=(100, 100, 100))
         result = analyze_135(img)
@@ -109,6 +171,22 @@ class MaxChannelProjectionTests(unittest.TestCase):
         self.assertEqual(debug.get("channelMode"), "max")
         self.assertEqual(result.get("frameCount"), FRAMES)
         self.assertFalse(result.get("needsReview", True))
+
+    def test_channel_selection_preserves_one_sided_crop(self):
+        # A strong edge beyond the midpoint cannot be mirrored safely.
+        for gap, content, mode in (((220, 40, 40), (30, 120, 100), "max"),
+                                   ((230, 230, 230), (100, 100, 100), "mean")):
+            img = make_color_strip(gap_rgb=gap, content_rgb=content)
+            for edges in ((0, FILM_TOP), (FILM_BOTTOM, HEIGHT)):
+                with self.subTest(mode=mode, edges=edges), patch(
+                    "negativecutter_core.detector._refine_long_edges", return_value=edges
+                ):
+                    debug = analyze_135(img)["debug"]
+                    self.assertEqual(debug["channelMode"], mode)
+                    near, far = debug["longEdges"]
+                    self.assertLess(near, far)
+                    self.assertGreaterEqual(near, edges[0])
+                    self.assertLessEqual(far, edges[1])
 
     def test_grayscale_keeps_mean(self):
         # Red on legacy code too (the debug field does not exist yet).
@@ -149,6 +227,30 @@ class MaxChannelProjectionTests(unittest.TestCase):
     def test_grayscale_2d_2d_passthrough(self, dtype_name, mode):
         arr = np.zeros((20, 30), dtype=np.dtype(dtype_name))
         self.assertEqual(_grayscale_2d(arr, channel_mode=mode).shape, (20, 30))
+
+    def test_uint8_reduction_uses_one_float_plane(self):
+        # Strided RGBA input must ignore alpha and leave the source intact.
+        rgba = np.random.default_rng(7).integers(256, size=(512, 512, 4), dtype=np.uint8)
+        original = rgba.copy()
+        rgb = rgba[..., :3].astype(np.float32)
+        for mode in ("mean", "max"):
+            with self.subTest(mode=mode):
+                expected = getattr(rgb, mode)(axis=2)
+                tracing = tracemalloc.is_tracing()
+                if not tracing:
+                    tracemalloc.start()
+                try:
+                    before = tracemalloc.get_traced_memory()[0]
+                    actual = _grayscale_2d(rgba, channel_mode=mode)
+                    peak = tracemalloc.get_traced_memory()[1] - before
+                finally:
+                    if not tracing:
+                        tracemalloc.stop()
+                np.testing.assert_array_equal(actual, expected, strict=True)
+                np.testing.assert_array_equal(rgba, original)
+                if not tracing:
+                    # Allow bounded NumPy iterator buffers, no extra scan plane.
+                    self.assertLess(peak, expected.nbytes + 192 * 1024)
 
     def test_grayscale_2d_rejects_two_channel(self):
         with self.assertRaises(ValueError):

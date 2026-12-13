@@ -46,6 +46,7 @@ for pattern in \
   test_property_polaroid_parity.py \
   test_property_zoom_parse.py \
   test_refine_boundary_pairs.py \
+  test_rotation_presmooth_fusion.py \
   test_rotation_safety.py \
   test_routing_signal_features.py \
   test_scale_invariant_constants.py \

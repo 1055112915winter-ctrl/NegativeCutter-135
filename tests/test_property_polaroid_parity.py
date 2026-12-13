@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "APP"))
 
 from filmcrop import api
 from filmcrop.export import crop_and_save
-from negativecutter_core.polaroid import rectify_card
+from negativecutter_core.polaroid import quad_output_size, rectify_card
 
 
 def _make_card(photo_bright_top=False):
@@ -99,6 +99,26 @@ def _run_both(canvas, corners, photo_box, tmp):
 
 
 class PolaroidParityPropertyTests(unittest.TestCase):
+    def test_crossed_order_keeps_export_pixels(self):
+        canvas, corners, photo = _frame_for(_make_card(), 0)
+        crossed = [corners[i] for i in (0, 2, 1, 3)]
+        with tempfile.TemporaryDirectory() as tmp:
+            reference, _ = _run_both(canvas, corners, photo, tmp)
+            for actual in _run_both(canvas, crossed, photo, tmp):
+                np.testing.assert_array_equal(actual, reference)
+
+    def test_invalid_card_geometry_is_rejected(self):
+        for points in (
+            [[0, 0], [10, 0], [2, 2], [0, 10]],
+            [[0, 0], [10, 0], [10, 0], [0, 10]],
+            [[0, 0], [5, 0], [10, 0], [0, 10]],
+        ):
+            quad = np.asarray(points, dtype=float)
+            with self.subTest(points=points), self.assertRaises(ValueError):
+                quad_output_size(quad)
+            with self.subTest(warp=points), self.assertRaises(ValueError):
+                rectify_card(_make_card(), quad, 10, 10)
+
     @given(
         k=st.integers(min_value=0, max_value=3),
         bright=st.booleans(),
