@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QEvent, QEventLoop, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QEvent, QEventLoop, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QPixmap, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication,
@@ -520,8 +520,11 @@ class DustWindow(QMainWindow):
 
         revision = self._revision
         while self._repair and revision == self._revision:
+            worker = self._repair
             loop = QEventLoop()
-            self._repair.finished.connect(loop.quit)
+            worker.finished.connect(loop.quit)
+            if worker.isFinished():
+                QTimer.singleShot(0, loop.quit)
             self._btn_export.setEnabled(False)
             loop.exec()
         if revision != self._revision or self._repaired is None:

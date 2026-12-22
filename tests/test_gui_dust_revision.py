@@ -128,6 +128,41 @@ class DustRevisionTests(unittest.TestCase):
         finally:
             w.close()
 
+    def test_export_does_not_block_when_repair_finished_signal_already_emitted(self):
+        from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+
+        class FinishedWorker(QObject):
+            finished = pyqtSignal()
+
+            def isFinished(self):
+                return True
+
+        tmp_path = self.tmp_path
+        path = tmp_path / "已完成竞态.tif"
+        _fixture(path)
+        w = DustWindow()
+        try:
+            w._image_path = str(path)
+            image = dust.imread_any(str(path))
+            w._original = image
+            w._spots = dust.detect_spots(image, sensitivity=30)
+            w._repaired = image.copy()
+            worker = FinishedWorker()
+            w._repair = worker
+            worker.finished.connect(
+                lambda: QTimer.singleShot(0, lambda: setattr(w, "_repair", None))
+            )
+            worker.finished.emit()
+            rescued = []
+            QTimer.singleShot(200, lambda: (rescued.append(True), worker.finished.emit()))
+            w._on_export()
+            self.assertFalse(rescued)
+            self.assertTrue((tmp_path / "已完成竞态_NC除尘.tif").exists())
+        finally:
+            w._repair = None
+            w._original = None
+            w.close()
+
     def test_canvas_background_follows_appearance(self):
         from PyQt6.QtGui import QColor
         from shared_ui import install_theme
