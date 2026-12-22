@@ -68,6 +68,9 @@ def run_drag_review(
     title: str = "框位拖拽复核",
     explicit_helper: Optional[Path] = None,
     explicit_engine: Optional[Path] = None,
+    allow_edit_frames: bool = False,
+    allow_invert: bool = False,
+    redetect: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     if not frames:
         raise EngineError("拖拽复核没有可调整的帧", code="REVIEW_EMPTY_FRAMES")
@@ -83,7 +86,11 @@ def run_drag_review(
             "sourceHeight": int(source_height),
             "title": title,
             "frames": [dict(frame) for frame in frames],
+            "allowEditFrames": bool(allow_edit_frames),
+            "allowInvert": bool(allow_invert),
         }
+        if redetect is not None:
+            payload["redetect"] = dict(redetect)
         request_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         command = helper + ["--request", str(request_path), "--output", str(output_path)]
         try:

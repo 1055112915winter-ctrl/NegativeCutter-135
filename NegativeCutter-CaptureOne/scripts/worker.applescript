@@ -112,6 +112,72 @@ on runWorker(reviewMode)
         return
     end if
 
+    -- When all selected variants are cropped variants of the same source image,
+    -- review their current crops together and update them in place without cloning.
+    set inPlaceMode to false
+    set inPlaceImagePath to ""
+    set inPlaceWidth to 0
+    set inPlaceHeight to 0
+    try
+        set checkInPlace to true
+        tell application "Capture One 23"
+            set firstImage to parent image of (item 1 of sourceVariants)
+            set inPlaceImagePath to path of firstImage
+            set firstDims to dimensions of firstImage
+            set inPlaceWidth to item 1 of firstDims
+            set inPlaceHeight to item 2 of firstDims
+            repeat with candidateRef in sourceVariants
+                set candidateVariant to contents of candidateRef
+                set candidateImage to parent image of candidateVariant
+                if (path of candidateImage) is not inPlaceImagePath then set checkInPlace to false
+                set candidateCrop to crop of candidateVariant
+                set candidateDims to dimensions of candidateImage
+                if ((item 3 of candidateCrop) ≥ ((item 1 of candidateDims) - 4) and (item 4 of candidateCrop) ≥ ((item 2 of candidateDims) - 4)) then set checkInPlace to false
+            end repeat
+        end tell
+        set inPlaceMode to checkInPlace
+    on error
+        set inPlaceMode to false
+    end try
+
+    if inPlaceMode then
+        try
+            do shell script "/bin/test -f " & quoted form of inPlaceImagePath
+        on error
+            set imageBasename to do shell script "/usr/bin/basename " & quoted form of inPlaceImagePath
+            set inPlaceImagePath to sessionRoot & "/" & imageBasename
+        end try
+        set cropArgsText to ""
+        repeat with candidateRef in sourceVariants
+            tell application "Capture One 23" to set candidateCrop to crop of (contents of candidateRef)
+            set cropSpec to ((item 1 of candidateCrop) as text) & "," & ((item 2 of candidateCrop) as text) & "," & ((item 3 of candidateCrop) as text) & "," & ((item 4 of candidateCrop) as text)
+            set cropArgsText to cropArgsText & " --crop " & quoted form of cropSpec
+        end repeat
+        set inPlaceCommand to quoted form of helperPath & " edit-crops --image " & quoted form of inPlaceImagePath & " --c1-width " & (inPlaceWidth as text) & " --c1-height " & (inPlaceHeight as text) & cropArgsText
+        set inPlaceBridgeOutput to do shell script inPlaceCommand
+        set inPlacePlan to my parseBridgeOutput(inPlaceBridgeOutput)
+        if item 3 of inPlacePlan then
+            set summaryText to "已取消框位微调，未修改变体"
+        else
+            set inPlaceCrops to item 2 of inPlacePlan
+            set updatedCount to 0
+            repeat with cropIndex from 1 to (count of inPlaceCrops)
+                set frameCrop to item cropIndex of inPlaceCrops
+                set targetVariant to item cropIndex of sourceVariants
+                set centerX to item 2 of frameCrop
+                set centerY to item 3 of frameCrop
+                set cropWidth to item 4 of frameCrop
+                set cropHeight to item 5 of frameCrop
+                tell application "Capture One 23" to set crop of targetVariant to {centerX, centerY, cropWidth, cropHeight}
+                set updatedCount to updatedCount + 1
+            end repeat
+            set summaryText to "已更新 " & updatedCount & " 个变体的框位"
+        end if
+        do shell script "/usr/bin/printf 'SUMMARY\\t%s\\n' " & quoted form of summaryText & " >> " & quoted form of logPath
+        display notification summaryText with title "NegativeCutter"
+        return
+    end if
+
     set createdCount to 0
     set processedCount to 0
     set canceledCount to 0
@@ -164,6 +230,7 @@ on runWorker(reviewMode)
                             set newVariant to clone variant sourceVariant additive select false
                             if rotationAngle is not 0 then
                                 set rotation of adjustments of newVariant to baseRotation + rotationAngle
+                                set crop outside image of newVariant to true
                             end if
                             set crop of newVariant to {centerX, centerY, cropWidth, cropHeight}
                             set createdCount to createdCount + 1

@@ -239,3 +239,38 @@ def build_plan(
         metadata_orientation=metadata_orientation,
         applied_orientation=orientation,
     )
+
+
+def build_inplace_plan(
+    reviewed_frames: Any,
+    width: int,
+    height: int,
+) -> CaptureOnePlan:
+    """Convert reviewed C1-space relative rectangles into pixel crops without cloning or rotation changes."""
+
+    if width <= 0 or height <= 0 or not isinstance(reviewed_frames, list) or not reviewed_frames:
+        raise GeometryError("invalid in-place review frames or dimensions")
+    crops: List[CaptureOneCrop] = []
+    for position, frame in enumerate(reviewed_frames, start=1):
+        if not isinstance(frame, dict):
+            raise GeometryError("reviewed frame is not an object")
+        rect = transform_rect(
+            (
+                frame.get("relativeTop", 0.0),
+                frame.get("relativeBottom", 1.0),
+                frame.get("relativeLeft", 0.0),
+                frame.get("relativeRight", 1.0),
+            ),
+            1,
+        )
+        crops.append(_pixel_crop(position, rect, width, height))
+    return CaptureOnePlan(
+        crops=tuple(crops),
+        rotation=0.0,
+        detector_width=width,
+        detector_height=height,
+        capture_one_width=width,
+        capture_one_height=height,
+        metadata_orientation=1,
+        applied_orientation=1,
+    )

@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import Foundation
 
 struct Box {
@@ -202,9 +203,18 @@ final class CropCanvasView: NSView {
 
 final class ReviewController: NSObject, NSWindowDelegate {
     let outputURL: URL
-    let sourceWidth: CGFloat
-    let sourceHeight: CGFloat
-    let initialBoxes: [Box]
+    var sourceWidth: CGFloat
+    var sourceHeight: CGFloat
+    var initialBoxes: [Box]
+    let baseImage: NSImage
+    var invertedImage: NSImage?
+    var isInverted = false
+    let allowEditFrames: Bool
+    let allowInvert: Bool
+    var redetectSpec: (String, [String])?
+    var formatPopup: NSPopUpButton?
+    var framesField: NSTextField?
+    var redetectButton: NSButton?
     var window: NSWindow!
     var canvas: CropCanvasView!
     var popup: NSPopUpButton!
@@ -216,6 +226,16 @@ final class ReviewController: NSObject, NSWindowDelegate {
         let imagePath = request["imagePath"] as? String ?? ""
         guard let img = NSImage(contentsOfFile: imagePath), img.size.width > 0 else {
             throw NSError(domain: "ReviewCrops", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法读取缩略图"])
+        }
+        self.baseImage = img
+        self.allowEditFrames = (request["allowEditFrames"] as? Bool) ?? false
+        self.allowInvert = (request["allowInvert"] as? Bool) ?? false
+        if let rd = request["redetect"] as? [String: Any],
+           let exe = rd["executable"] as? String,
+           let args = rd["args"] as? [String] {
+            self.redetectSpec = (exe, args)
+        } else {
+            self.redetectSpec = nil
         }
         let sw = CGFloat((request["sourceWidth"] as? NSNumber)?.doubleValue ?? 1000)
         let sh = CGFloat((request["sourceHeight"] as? NSNumber)?.doubleValue ?? 1000)
@@ -242,9 +262,9 @@ final class ReviewController: NSObject, NSWindowDelegate {
         let canvasW = min(1200, max(760, floor(screenW * 0.70) - 260))
         let canvasH = min(820, max(220, ceil(canvasW * aspect)))
         let sidebarW: CGFloat = 224
-        let sidebarBottom: CGFloat = 352
-        let contentH = max(canvasH, sidebarBottom - 16) + 32
-        let content = FlippedView(frame: NSRect(x: 0, y: 0, width: canvasW + sidebarW + 48, height: contentH))
+        let totalW = canvasW + sidebarW + 48
+        let provisionalH: CGFloat = 1400
+        let content = FlippedView(frame: NSRect(x: 0, y: 0, width: totalW, height: provisionalH))
         let win = NSWindow(contentRect: content.frame,
                            styleMask: [.titled, .closable, .resizable],
                            backing: .buffered, defer: false)
@@ -299,14 +319,62 @@ final class ReviewController: NSObject, NSWindowDelegate {
             y += 34
         }
         y += 10
-        let reset = NSButton(title: "重置全部", target: self, action: #selector(resetAll))
-        reset.frame = NSRect(x: x, y: y, width: innerW, height: 30)
-        reset.bezelStyle = .rounded
-        content.addSubview(reset)
-        y += 42
-
         let gap: CGFloat = 10
         let halfW = floor((innerW - gap) / 2)
+        let reset = NSButton(title: "重置全部", target: self, action: #selector(resetAll))
+        reset.bezelStyle = .rounded
+        if allowInvert {
+            reset.frame = NSRect(x: x, y: y, width: halfW, height: 30)
+            content.addSubview(reset)
+            let inv = NSButton(title: "切换正负片", target: self, action: #selector(toggleInvert))
+            inv.frame = NSRect(x: x + halfW + gap, y: y, width: innerW - halfW - gap, height: 30)
+            inv.bezelStyle = .rounded
+            content.addSubview(inv)
+        } else {
+            reset.frame = NSRect(x: x, y: y, width: innerW, height: 30)
+            content.addSubview(reset)
+        }
+        y += 40
+
+        if allowEditFrames {
+            let del = NSButton(title: "删除本帧", target: self, action: #selector(removeBox))
+            del.frame = NSRect(x: x, y: y, width: halfW, height: 30)
+            del.bezelStyle = .rounded
+            content.addSubview(del)
+            let add = NSButton(title: "新增一帧", target: self, action: #selector(addBox))
+            add.frame = NSRect(x: x + halfW + gap, y: y, width: innerW - halfW - gap, height: 30)
+            add.bezelStyle = .rounded
+            content.addSubview(add)
+            y += 40
+        }
+
+        if let spec = redetectSpec {
+            let rdLabel = NSTextField(labelWithString: "画幅 · 帧数")
+            rdLabel.frame = NSRect(x: x, y: y, width: innerW, height: 22)
+            content.addSubview(rdLabel)
+            y += 26
+            let fp = NSPopUpButton(frame: NSRect(x: x, y: y, width: innerW - 118, height: 26), pullsDown: false)
+            for t in ["自动", "35mm", "645", "6x6", "6x7", "6x8", "6x9"] { fp.addItem(withTitle: t) }
+            content.addSubview(fp)
+            self.formatPopup = fp
+            let nf = NSTextField(frame: NSRect(x: x + (innerW - 118) + 6, y: y, width: 52, height: 26))
+            nf.stringValue = "\(boxes.count)"
+            nf.alignment = .center
+            content.addSubview(nf)
+            self.framesField = nf
+            let rb = NSButton(title: "重测", target: self, action: #selector(redetect))
+            rb.frame = NSRect(x: x + (innerW - 118) + 64, y: y - 1, width: 56, height: 28)
+            rb.bezelStyle = .rounded
+            content.addSubview(rb)
+            self.redetectButton = rb
+            _ = spec
+            y += 38
+        }
+
+        let finalH = max(canvasH + 32, y + 52)
+        content.frame = NSRect(x: 0, y: 0, width: totalW, height: finalH)
+        win.setContentSize(NSSize(width: totalW, height: finalH))
+
         let cancel = NSButton(title: "取消", target: self, action: #selector(cancelAction))
         cancel.frame = NSRect(x: x, y: y, width: halfW, height: 32)
         cancel.bezelStyle = .rounded
@@ -351,6 +419,7 @@ final class ReviewController: NSObject, NSWindowDelegate {
     }
 
     @objc func fieldEdited() {
+        guard canvas.selected >= 0, canvas.selected < canvas.boxes.count else { return }
         let i = canvas.selected
         var b = canvas.boxes[i]
         let w = Double(sourceWidth), h = Double(sourceHeight)
@@ -367,7 +436,7 @@ final class ReviewController: NSObject, NSWindowDelegate {
     }
 
     func refreshFields() {
-        guard fields.count == 4, !canvas.boxes.isEmpty else { return }
+        guard fields.count == 4, !canvas.boxes.isEmpty, canvas.selected >= 0, canvas.selected < canvas.boxes.count else { return }
         let b = canvas.boxes[canvas.selected]
         let values = [
             Double(b.t * CGFloat(sourceHeight)),
@@ -381,8 +450,121 @@ final class ReviewController: NSObject, NSWindowDelegate {
 
     @objc func resetAll() {
         canvas.boxes = initialBoxes
+        canvas.selected = 0
+        reloadPopup()
         canvas.needsDisplay = true
         refreshFields()
+    }
+
+    func reloadPopup() {
+        guard !canvas.boxes.isEmpty else { return }
+        popup.removeAllItems()
+        for i in canvas.boxes.indices { popup.addItem(withTitle: "第 \(i + 1) 帧") }
+        canvas.selected = min(max(0, canvas.selected), canvas.boxes.count - 1)
+        popup.selectItem(at: canvas.selected)
+    }
+
+    @objc func toggleInvert() {
+        if invertedImage == nil { invertedImage = ReviewController.invertedCopy(of: baseImage) }
+        guard let inv = invertedImage else { return }
+        isInverted.toggle()
+        canvas.image = isInverted ? inv : baseImage
+        canvas.needsDisplay = true
+    }
+
+    static func invertedCopy(of image: NSImage) -> NSImage? {
+        guard let tiff = image.tiffRepresentation, let ci = CIImage(data: tiff),
+              let filter = CIFilter(name: "CIColorInvert") else { return nil }
+        filter.setValue(ci, forKey: kCIInputImageKey)
+        guard let out = filter.outputImage else { return nil }
+        let context = CIContext()
+        guard let cg = context.createCGImage(out, from: ci.extent) else { return nil }
+        return NSImage(cgImage: cg, size: image.size)
+    }
+
+    @objc func addBox() {
+        guard !canvas.boxes.isEmpty else { return }
+        var b = canvas.boxes[canvas.selected]
+        b.move(dx: 0.03, dy: 0)
+        canvas.boxes.append(b)
+        canvas.selected = canvas.boxes.count - 1
+        reloadPopup()
+        canvas.needsDisplay = true
+        refreshFields()
+    }
+
+    @objc func removeBox() {
+        guard canvas.boxes.count > 1 else { return }
+        canvas.boxes.remove(at: canvas.selected)
+        reloadPopup()
+        canvas.needsDisplay = true
+        refreshFields()
+    }
+
+    @objc func redetect() {
+        guard let spec = redetectSpec, let nf = framesField, let fp = formatPopup else { return }
+        let n = max(0, nf.integerValue)
+        let fmt = fp.indexOfSelectedItem == 0 ? "auto" : (fp.titleOfSelectedItem ?? "auto")
+        redetectButton?.isEnabled = false
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: spec.0)
+            p.arguments = spec.1 + ["--frames", String(n), "--format", fmt]
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            p.standardOutput = outPipe
+            p.standardError = errPipe
+            var payload: [String: Any]?
+            var errMsg = ""
+            do {
+                try p.run()
+                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                _ = errPipe.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                if p.terminationStatus == 0, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    payload = obj
+                } else if let rawObj = try? JSONSerialization.jsonObject(with: data),
+                          let dict = rawObj as? [String: Any], let e = dict["error"] as? String {
+                    errMsg = e
+                } else {
+                    errMsg = "重新检测失败"
+                }
+            } catch {
+                errMsg = error.localizedDescription
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.redetectButton?.isEnabled = true
+                if let obj = payload, obj["ok"] as? Bool == true,
+                   let sw = (obj["sourceWidth"] as? NSNumber)?.doubleValue,
+                   let sh = (obj["sourceHeight"] as? NSNumber)?.doubleValue,
+                   let list = obj["frames"] as? [[String: Any]], !list.isEmpty {
+                    var newBoxes: [Box] = []
+                    for item in list {
+                        let l = (item["relativeLeft"] as? NSNumber)?.doubleValue.cg ?? 0.05
+                        let r = (item["relativeRight"] as? NSNumber)?.doubleValue.cg ?? 0.95
+                        let t = (item["relativeTop"] as? NSNumber)?.doubleValue.cg ?? 0.05
+                        let b = (item["relativeBottom"] as? NSNumber)?.doubleValue.cg ?? 0.95
+                        var box = Box(l: l, t: t, r: r, b: b)
+                        box.clampEdges()
+                        newBoxes.append(box)
+                    }
+                    self.sourceWidth = CGFloat(sw)
+                    self.sourceHeight = CGFloat(sh)
+                    self.canvas.boxes = newBoxes
+                    self.initialBoxes = newBoxes
+                    self.canvas.selected = 0
+                    self.reloadPopup()
+                    self.canvas.needsDisplay = true
+                    self.refreshFields()
+                } else {
+                    let alert = NSAlert()
+                    alert.messageText = "重测失败"
+                    alert.informativeText = errMsg
+                    alert.runModal()
+                }
+            }
+        }
     }
 
     @objc func cancelAction() {

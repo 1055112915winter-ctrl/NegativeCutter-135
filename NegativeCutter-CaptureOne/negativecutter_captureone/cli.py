@@ -10,7 +10,7 @@ from typing import Optional, Sequence
 
 from . import __version__, diagnostics
 from .engine import EngineError, detect, self_test
-from .geometry import GeometryError, build_plan
+from .geometry import GeometryError, build_inplace_plan, build_plan
 from .metadata import read_orientation
 from .protocol import render_canceled, render_error, render_tsv
 from .review import run_drag_review
@@ -43,7 +43,34 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--protocol", choices=("tsv", "json"), default="tsv")
     run.add_argument("--review", action="store_true")
     run.add_argument("--review-helper", type=Path)
+
+    raw = subparsers.add_parser("detect-raw", help="return raw detector frames as JSON")
+    raw.add_argument("--image", required=True, type=Path)
+    raw.add_argument("--c1-width", required=True, type=int)
+    raw.add_argument("--c1-height", required=True, type=int)
+    raw.add_argument("--frames", type=int, default=0)
+    raw.add_argument("--cleanup-scale", type=float, default=0.5)
+    raw.add_argument("--format", choices=FILM_FORMATS, default="auto")
+    raw.add_argument("--engine", type=Path)
+
+    inplace = subparsers.add_parser("edit-crops", help="review existing C1 crop rectangles without cloning")
+    inplace.add_argument("--image", required=True, type=Path)
+    inplace.add_argument("--c1-width", required=True, type=int)
+    inplace.add_argument("--c1-height", required=True, type=int)
+    inplace.add_argument("--crop", action="append", required=True)
+    inplace.add_argument("--review-helper", type=Path)
     return parser
+
+
+def _redetect_spec(args: argparse.Namespace) -> dict:
+    prefix = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "negativecutter_captureone"]
+    command = prefix + [
+        "detect-raw", "--image", str(args.image),
+        "--c1-width", str(args.c1_width), "--c1-height", str(args.c1_height),
+    ]
+    if args.engine:
+        command += ["--engine", str(args.engine)]
+    return {"executable": command[0], "args": command[1:]}
 
 
 def _json_dump(value: object) -> str:
@@ -62,6 +89,58 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             bundle = diagnostics.build_feedback_bundle(args.dest)
             print("反馈包已生成: %s" % bundle)
             print("请将该文件发给作者。小红书：李冬天 SimplyWinter")
+            return 0
+
+        if args.command == "detect-raw":
+            detection = detect(
+                args.image,
+                args.c1_width,
+                args.c1_height,
+                expected_frames=args.frames,
+                cleanup_scale=args.cleanup_scale,
+                film_format=args.format,
+                explicit_engine=args.engine,
+            )
+            keys = ("index", "relativeLeft", "relativeRight", "relativeTop", "relativeBottom")
+            frames = [{k: f[k] for k in keys if k in f} for f in detection.get("frames", [])]
+            print(_json_dump({
+                "ok": True,
+                "sourceWidth": detection.get("sourceWidth"),
+                "sourceHeight": detection.get("sourceHeight"),
+                "cropAngle": detection.get("cropAngle", 0.0),
+                "frames": frames,
+            }))
+            return 0
+
+        if args.command == "edit-crops":
+            initial_frames = []
+            for item in args.crop:
+                parts = item.split(",")
+                if len(parts) != 4:
+                    raise GeometryError("crop must be centerX,centerY,width,height")
+                cx, cy, cw, ch = (int(p) for p in parts)
+                initial_frames.append({
+                    "relativeTop": 1.0 - (cy + ch / 2.0) / args.c1_height,
+                    "relativeBottom": 1.0 - (cy - ch / 2.0) / args.c1_height,
+                    "relativeLeft": (cx - cw / 2.0) / args.c1_width,
+                    "relativeRight": (cx + cw / 2.0) / args.c1_width,
+                })
+            result = run_drag_review(
+                args.image,
+                args.c1_width,
+                args.c1_height,
+                initial_frames,
+                title="框位拖拽微调 · %s" % args.image.name,
+                explicit_helper=args.review_helper,
+                allow_invert=True,
+            )
+            if result["status"] == "canceled":
+                print(render_canceled())
+                return 0
+            if len(result["frames"]) != len(initial_frames):
+                raise GeometryError("就地调整前后框数量不一致")
+            plan = build_inplace_plan(result["frames"], args.c1_width, args.c1_height)
+            print(render_tsv(plan))
             return 0
 
         detection = detect(
@@ -83,6 +162,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 title="框位拖拽复核 · %s" % args.image.name,
                 explicit_helper=args.review_helper,
                 explicit_engine=args.engine,
+                allow_edit_frames=True,
+                allow_invert=True,
+                redetect=_redetect_spec(args),
             )
             if review_result["status"] == "canceled":
                 if args.protocol == "json":
