@@ -58,7 +58,7 @@ rm -rf build dist NegativeCutter
 rm -rf __pycache__
 # Classify every source-tree component before touching build output.  Release
 # inclusion is intentionally narrower than this source inventory.
-SOURCE_ALLOWLIST=(.gitignore ApplierAgent.lua BatchProcess.lua CLAUDE.md CropCleaner.lua DetectFrames.lua ErrorCenter.lua Feedback.lua FeedbackPack.lua INSTALL.md Info.lua Init.lua LICENSE NegativeCutter NegativeCutter.spec PluginInfoProvider.lua PreviewAgent.lua PreviewRuntime.lua ProcessAgent.lua README.md RecognitionWorkflow.lua Shutdown.lua Sponsor.lua THIRD-PARTY-LICENSES.md ThumbnailAgent.lua build.sh debug_visualize.py detect_thumb.py filmcrop install.sh json.lua sponsor.jpg tests)
+SOURCE_ALLOWLIST=(.gitignore ApplierAgent.lua BatchProcess.lua CLAUDE.md CropCleaner.lua DetectFrames.lua DragReview.lua NegativeCutterReview ErrorCenter.lua Feedback.lua FeedbackPack.lua INSTALL.md Info.lua Init.lua LICENSE NegativeCutter NegativeCutter.spec PluginInfoProvider.lua PreviewAgent.lua PreviewRuntime.lua ProcessAgent.lua README.md RecognitionWorkflow.lua Shutdown.lua Sponsor.lua THIRD-PARTY-LICENSES.md ThumbnailAgent.lua build.sh debug_visualize.py detect_thumb.py filmcrop install.sh json.lua sponsor.jpg tests)
 for source_item in "$SCRIPT_DIR"/* "$SCRIPT_DIR"/.[!.]*; do
   source_name="$(basename "$source_item")"
   [[ "$source_name" == . || "$source_name" == .. ]] && continue
@@ -80,10 +80,11 @@ elif [[ ! -x dist/NegativeCutter ]]; then
   exit 1
 fi
 
+"$SCRIPT_DIR/../scripts/build_review_helper.sh" "$SCRIPT_DIR/NegativeCutterReview"
 mkdir -p "$STAGE/$PLUGIN_DIR"
 # Explicit allowlist: the release must not inherit arbitrary dirty-tree files.
 ALLOWLIST=(
-  ApplierAgent.lua BatchProcess.lua CropCleaner.lua DetectFrames.lua ErrorCenter.lua Feedback.lua FeedbackPack.lua
+  ApplierAgent.lua BatchProcess.lua CropCleaner.lua DetectFrames.lua DragReview.lua NegativeCutterReview ErrorCenter.lua Feedback.lua FeedbackPack.lua
   Info.lua Init.lua PluginInfoProvider.lua PreviewAgent.lua PreviewRuntime.lua ProcessAgent.lua
   RecognitionWorkflow.lua
   Shutdown.lua Sponsor.lua ThumbnailAgent.lua json.lua LICENSE README.md INSTALL.md

@@ -220,10 +220,13 @@ def main():
         payload = stage / plugin.name
         payload.mkdir(parents=True)
         # Consume the existing reviewed release allowlist; no broad source copy.
+        helper = temp / "helper" / "NegativeCutterReview"
+        run(ROOT / "scripts/build_review_helper.sh", helper)
         script = (plugin / "build.sh").read_text()
         allowlist = re.search(r"\nALLOWLIST=\(\s*(.*?)\n\)", script, re.S)[1].split()
         for name in allowlist:
-            source = engine if name == "NegativeCutter" else plugin / name
+            source = (engine if name == "NegativeCutter"
+                      else helper if name == "NegativeCutterReview" else plugin / name)
             if source.is_dir():
                 shutil.copytree(source, payload / name, symlinks=True,
                                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))

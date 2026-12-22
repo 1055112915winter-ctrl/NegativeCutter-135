@@ -702,6 +702,58 @@ function ProcessAgent.previewPayload(detection)
   }, nil
 end
 
+function ProcessAgent.dragReviewFrames(request)
+  if type(request) ~= "table" or type(request.frames) ~= "table" or #request.frames == 0 then
+    return nil, "拖拽复核参数无效"
+  end
+  if type(request.thumbnailPath) ~= "string" or not fileExists(request.thumbnailPath) then
+    return nil, "拖拽复核缩略图不存在"
+  end
+  local executable = LrPathUtils.child(pluginPath, "NegativeCutterReview")
+  if not fileExists(executable) then return nil, "拖拽复核组件不存在：请重新安装插件" end
+  if not LrFileUtils.exists(WORK_DIR) then LrFileUtils.createAllDirectories(WORK_DIR) end
+
+  local suffix = tostring(os.time()) .. "_" .. tostring(math.random(100000, 999999))
+  local requestPath = LrPathUtils.child(WORK_DIR, "drag-review-" .. suffix .. ".json")
+  local resultPath = LrPathUtils.child(WORK_DIR, "drag-review-" .. suffix .. "-result.json")
+  local logPath = LrPathUtils.child(WORK_DIR, "drag-review-" .. suffix .. ".log")
+  local encodedOk, encoded = pcall(json.encode, {
+    imagePath = request.thumbnailPath,
+    sourceWidth = request.sourceWidth,
+    sourceHeight = request.sourceHeight,
+    title = request.title or "拖拽框位复核",
+    frames = request.frames,
+  })
+  if not encodedOk then return nil, "拖拽复核参数序列化失败: " .. tostring(encoded) end
+  local handle, openError = io.open(requestPath, "w")
+  if not handle then return nil, "无法写入拖拽复核请求: " .. tostring(openError) end
+  handle:write(encoded)
+  handle:close()
+
+  local command = string.format(
+    '%s --request %s --output %s > %s 2>&1',
+    shellEscape(executable), shellEscape(requestPath), shellEscape(resultPath), shellEscape(logPath))
+  local ran, exitCode = LrTasks.pcall(function() return LrTasks.execute(command) end)
+  local resultHandle = io.open(resultPath, "rb")
+  local resultText = resultHandle and (resultHandle:read("*a") or "") or ""
+  if resultHandle then resultHandle:close() end
+  removeFile(requestPath)
+  removeFile(resultPath)
+  removeFile(logPath)
+  if not ran or exitCode ~= 0 then
+    return nil, "拖拽复核程序异常退出: " .. tostring(ran and exitCode or exitCode)
+  end
+  local decodedOk, payload = pcall(json.decode, resultText)
+  if not decodedOk or type(payload) ~= "table" then
+    return nil, "拖拽复核返回了无效结果"
+  end
+  if payload.status == "canceled" then return { status = "canceled", frames = {} }, nil end
+  if payload.status ~= "confirmed" or type(payload.frames) ~= "table" then
+    return nil, "拖拽复核结果缺少帧数据"
+  end
+  return { status = "confirmed", frames = payload.frames }, nil
+end
+
 function ProcessAgent.alignPreviewFrames(detection, previewFrames)
   if type(detection) ~= "table" or type(previewFrames) ~= "table" then
     return nil, "invalid preview alignment request"

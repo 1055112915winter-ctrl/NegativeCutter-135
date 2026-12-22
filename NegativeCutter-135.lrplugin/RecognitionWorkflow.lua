@@ -232,6 +232,38 @@ function RecognitionWorkflow.new(dependencies)
                 selected = aligned
               end
             end
+          elseif settings.previewMode == "drag_review" then
+            local preview, previewError = ProcessAgent.previewPayload(detection)
+            if not preview then
+              stats.errors[#stats.errors + 1] = detection.fileName .. ": " .. tostring(previewError)
+              markTerminal()
+              selected = nil
+            else
+              local dragResult, dragError = ProcessAgent.dragReviewFrames {
+                thumbnailPath = detection.thumbnailPath,
+                sourceWidth = preview.sourceWidth,
+                sourceHeight = preview.sourceHeight,
+                frames = preview.frames,
+                title = string.format("框位拖拽复核 %d/%d · %s", index, totalPhotos, detection.fileName),
+              }
+              if progress:isCanceled() or (dragResult and dragResult.status == "canceled") then
+                stats.canceled = true
+                break
+              elseif not dragResult or dragResult.status ~= "confirmed" then
+                stats.errors[#stats.errors + 1] = detection.fileName .. ": " .. tostring(dragError or "拖拽复核未返回有效结果")
+                markTerminal()
+                selected = nil
+              else
+                local aligned, alignError = ProcessAgent.alignPreviewFrames(detection, dragResult.frames)
+                if not aligned then
+                  stats.errors[#stats.errors + 1] = detection.fileName .. ": " .. tostring(alignError)
+                  markTerminal()
+                  selected = nil
+                else
+                  selected = aligned
+                end
+              end
+            end
           elseif settings.previewMode == "batch_uniform" then
             if not sharedOffsets then
               updateCaption("preview", detection.fileName, index)

@@ -56,6 +56,10 @@ scripts/*
 !scripts/build_lama_component.sh
 !scripts/install_local_release.sh
 !scripts/bench_perf001.py
+!scripts/build_review_helper.sh
+!scripts/macos/
+!scripts/macos/ReviewCrops.swift
+NegativeCutter-135.lrplugin/NegativeCutterReview
 
 # Local one-off investigations (maintained docs/scripts are tracked)
 docs/detector-ab-comparison.md

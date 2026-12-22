@@ -40,6 +40,10 @@ return {
       file = "DetectFrames.lua",
     },
     {
+      title = LOC "$$$/NegativeCutter/Menu/DragReview=框位拖拽微调",
+      file = "DragReview.lua",
+    },
+    {
       title = LOC "$$$/NegativeCutter/Menu/BatchProcess=批量处理",
       file = "BatchProcess.lua",
     },
