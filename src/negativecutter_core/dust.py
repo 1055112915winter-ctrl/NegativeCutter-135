@@ -240,6 +240,49 @@ def filter_textured(mask, gray, max_ring_std,
     return keep[labels].astype(np.uint8) if keep.any() else np.zeros_like(mask)
 
 
+def _rimmed_dust(gray, threshold, min_area, max_bbox):
+    """Require a coherent dark core, bright rim and quiet outer background."""
+    smooth = cv2.GaussianBlur(gray, (0, 0), 1.6)
+    base = cv2.blur(smooth, (55, 55))
+    contrast = cv2.subtract(base, smooth)
+    cores = (contrast > max(6, threshold * .23)).astype(np.uint8)
+    cores = cv2.morphologyEx(cores, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    groups = cv2.dilate(cores, np.ones((13, 13), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(groups)
+    result = np.zeros_like(gray)
+    for i, (x, y, w, h, area) in enumerate(stats[1:], 1):
+        if area < max(50, min_area) or max(w, h) > max_bbox or min(w, h) < 5:
+            continue
+        roi = np.s_[max(0, y-15):y+h+15, max(0, x-15):x+w+15]
+        core = (labels[roi] == i).astype(np.uint8) & cores[roi]
+        if core.sum() < max(50, min_area):
+            continue
+        fill = cv2.dilate(core, np.ones((19, 19), np.uint8))
+        outer = cv2.dilate(fill, np.ones((13, 13), np.uint8)) - fill
+        bg, noise = cv2.meanStdDev(gray[roi], mask=outer)
+        level, sigma = bg.item(), noise.item()
+        if sigma > 10 or level - cv2.mean(gray[roi], mask=core)[0] < max(7, 1.55*sigma):
+            continue
+        rim = gray[roi][(fill - core) > 0]
+        # Clouds can have a dark centre and a gradual light flank.
+        # Require a distinct bright fringe close to the dark core.
+        if (rim.size and (rim > level + max(17, 2.4 * sigma)).mean() > .018
+                and (rim > level + max(7, 1.55 * sigma)).mean() > .035):
+            # The broad ring is evidence only. Keep the actual repair
+            # close to the core and follow curved outlines.
+            tight = cv2.dilate(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
+            # Follow bright halo segments beyond the core without
+            # expanding the whole mask into normal grain.
+            halo = (gray[roi] > level + max(8, 2.3 * sigma)).astype(np.uint8) & fill
+            halo = cv2.morphologyEx(halo, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+            # Low-contrast fringes can sit beyond the tight mask. Only
+            # extend where the smoothed signal still rises above the sky.
+            if sigma > 6:
+                halo |= (smooth[roi] > level + .7 * sigma).astype(np.uint8) & fill
+            result[roi] |= tight | cv2.dilate(halo, np.ones((5, 5), np.uint8))
+    return result
+
+
 def detect_spots(img, sensitivity=30, min_area=3, max_bbox=40, dilate=1,
                  protect_ring_std=6.0, dark_boost=True,
                  dark_max_mean=70.0, dark_max_std=6.0,
@@ -279,14 +322,21 @@ def detect_spots(img, sensitivity=30, min_area=3, max_bbox=40, dilate=1,
             py0, py1 = max(0, y0 - TILE_MARGIN), min(H, y1 + TILE_MARGIN)
             px0, px1 = max(0, x0 - TILE_MARGIN), min(W, x1 + TILE_MARGIN)
             tile8, _ = to_bgr8(src[py0:py1, px0:px1])
-            m = detect_mask(tile8, thr)
+            # Suppress isolated grain only in the detection input.
+            guide = tile8 if min_area == 1 else cv2.GaussianBlur(tile8, (9, 9), 1.55)
+            m = detect_mask(guide, thr)
             gray = None
             if dark_boost:
                 gray = cv2.cvtColor(tile8, cv2.COLOR_BGR2GRAY)
                 mean, std = _local_mean_std(gray)
                 dark_flat = (mean <= dark_max_mean) & (std <= dark_max_std)
                 if dark_flat.any():
-                    low = detect_mask(tile8, thr * dark_threshold_scale)
+                    # Use luminance only in the faint pass. Shadow chroma noise
+                    # can have strong single-channel peaks even at low luma.
+                    smooth = cv2.GaussianBlur(gray, (5, 5), 1)
+                    residual = cv2.absdiff(smooth, cv2.blur(smooth, (25, 25)))
+                    noise = cv2.blur(std, (41, 41))
+                    low = residual > np.maximum(thr * dark_threshold_scale, 5 * noise)
                     m |= (low & dark_flat.astype(np.uint8))
             m = filter_mask(m, min_area, max_bbox)
             if m is not None and protect_ring_std is not None:
@@ -296,6 +346,18 @@ def detect_spots(img, sensitivity=30, min_area=3, max_bbox=40, dilate=1,
                     m, gray, protect_ring_std,
                     dark_max_mean=protect_dark_mean,
                     dark_ring_std=protect_dark_ring_std)
+            if max_bbox > 40:
+                if gray is None:
+                    gray = cv2.cvtColor(tile8, cv2.COLOR_BGR2GRAY)
+                # Broad low-contrast highlights are ambiguous without a rim.
+                if m is not None:
+                    _, ids, boxes, _ = cv2.connectedComponentsWithStats(m)
+                    weak = cv2.absdiff(gray, cv2.blur(gray, (41, 41))) < 65
+                    strong = np.bincount(ids[~weak], minlength=len(boxes))
+                    reject = (boxes[:, 4] >= 60) & (strong < 5)
+                    m[reject[ids]] = 0
+                large = _rimmed_dust(gray, thr, min_area, max_bbox)
+                m = large if m is None else m | large
             if m is not None and m.any():
                 inner = (slice(y0 - py0, y1 - py0), slice(x0 - px0, x1 - px0))
                 full[y0:y1, x0:x1] |= m[inner]
@@ -329,6 +391,66 @@ def exclude_spots(mask, spots, indices):
 
 # ------------------------------------------------------------------ repair
 def repair_region(arr, mask, radius=3):
+    """Use nearby intact grain for large repairs on flat backgrounds."""
+    out = _inpaint(arr, mask, radius)
+    binary = (mask > 0).astype(np.uint8)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(binary)
+    for i, (x, y, w, h, area) in enumerate(stats[1:], 1):
+        if area < 180 or max(w, h) > 128:
+            continue
+        roi = np.s_[y:y+h, x:x+w]
+        region = labels[roi] == i
+        # No reliable donor means no edit, including at image edges.
+        out[roi][region] = arr[roi][region]
+        # Estimate local grain from a clean border, excluding other repairs.
+        border = np.s_[max(0, y-10):y+h+10, max(0, x-10):x+w+10]
+        clean = binary[border] == 0
+        if clean.sum() < 64:
+            continue
+        color = arr if arr.ndim == 2 else arr[:, :, :3]
+        local = color[border].astype(np.float32)
+        reference = local[clean]
+        level = reference.mean(axis=0)
+        spread = reference.std(axis=0)
+        scale = np.iinfo(arr.dtype).max
+        if spread.max() > scale * .075:
+            continue
+        best, texture = float("inf"), None
+        for dx, dy in ((-w, 0), (w, 0), (0, -h), (0, h),
+                       (-w, -h), (w, -h), (-w, h), (w, h)):
+            u, v = x + dx, y + dy
+            if u < 0 or v < 0 or u+w > arr.shape[1] or v+h > arr.shape[0]:
+                continue
+            donor = np.s_[v:v+h, u:u+w]
+            if binary[donor].any():
+                continue
+            patch = color[donor].astype(np.float32)
+            mean = patch.mean(axis=(0, 1))
+            std = patch.std(axis=(0, 1))
+            score = np.mean(abs(mean - level) + 3 * abs(std - spread))
+            if score < best and std.max() <= scale * .055:
+                best = score
+                texture = patch - cv2.GaussianBlur(patch, (0, 0), 5)
+        if texture is None or best > scale * .075:
+            continue
+        # Interpolate the background using only intact pixels. TELEA can
+        # leave radial streaks across wide holes even after smoothing.
+        weights = clean.astype(np.float32)
+        sigma = max(4, min(w, h) / 3)
+        if local.ndim == 3:
+            weights = weights[:, :, None]
+        total = cv2.GaussianBlur(weights, (0, 0), sigma)
+        if local.ndim == 3:
+            total = total[:, :, None]
+        base = cv2.GaussianBlur(local * weights, (0, 0), sigma) / np.maximum(total, 1e-6)
+        top, left = min(y, 10), min(x, 10)
+        base = base[top:top+h, left:left+w]
+        target = out[roi] if arr.ndim == 2 else out[roi][:, :, :3]
+        target[region] = np.clip(base[region] + texture[region], 0, scale)
+    return out
+
+
+def _inpaint(arr, mask, radius):
     """TELEA-inpaint the masked pixels; preserve dtype, channels and alpha."""
     mask8 = ((mask > 0).astype(np.uint8)) * 255
     if arr.dtype == np.uint8:

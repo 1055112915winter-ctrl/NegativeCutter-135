@@ -343,7 +343,7 @@ def main():
         parser.add_argument("--output")
         parser.add_argument("--sensitivity", type=int, default=30)
         parser.add_argument("--min-area", dest="min_area", type=int, default=3)
-        parser.add_argument("--max-size", dest="max_size", type=int, default=40)
+        parser.add_argument("--max-size", dest="max_size", type=int, default=96)
         parser.add_argument("--dilate", type=int, default=1)
         parser.add_argument("--radius", type=int, default=3)
         parser.add_argument("--stripes", action="store_true",

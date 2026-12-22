@@ -42,6 +42,48 @@ class SensitivityTest(unittest.TestCase):
 
 
 class DetectionTest(unittest.TestCase):
+    def test_ambiguous_highlights_and_missing_donor_are_preserved(self):
+        img = np.full((220, 320, 3), 12, np.uint8)
+        cv2.ellipse(img, (100, 100), (7, 5), 25, 0, 360, (39, 46, 65), -1)
+        self.assertFalse(dust.detect_spots(img, max_bbox=96).mask.any())
+        # A large repair has no intact neighbouring patch in this crop.
+        patch = np.full((40, 40, 3), 100, np.uint8)
+        patch[8:32, 8:32] = 30
+        mask = (patch[:, :, 0] == 30).astype(np.uint8)
+        np.testing.assert_array_equal(dust.repair_region(patch, mask), patch)
+
+    def test_grain_preserved_around_and_inside_repair(self):
+        rng = np.random.default_rng(123)
+        grain = cv2.GaussianBlur(rng.normal(size=(320, 480)).astype(np.float32), (0, 0), 1)
+        sky = (68 + 4 * grain / grain.std()).astype(np.uint8)
+        img = cv2.cvtColor(sky, cv2.COLOR_GRAY2BGR)
+        cv2.circle(img, (240, 160), 18, (93,) * 3, -1)
+        cv2.circle(img, (240, 160), 15, (43,) * 3, -1)
+        mask = dust.detect_spots(img, max_bbox=96).mask
+        y, x = np.ogrid[:320, :480]
+        distance = np.hypot(x - 240, y - 160)
+        self.assertTrue(mask[distance <= 18].all())
+        self.assertLess(mask[distance > 23].sum(), 10)
+        fixed = dust.repair_image(img.copy(), mask)
+        self.assertGreater(fixed[distance < 14, 0].std(), 3.4)
+        np.testing.assert_array_equal(fixed[mask == 0], img[mask == 0])
+
+    def test_rimmed_dust_on_grain(self):
+        rng = np.random.default_rng(51)
+        sky = rng.normal(60, 6, (400, 600, 3)).astype(np.uint8)
+        img = sky.copy()
+        for width, level in [(21, 87), (15, 40)]:
+            cv2.line(img, (80, 75), (135, 120), (level,) * 3, width)
+            cv2.circle(img, (300, 100), width, (level,) * 3, -1)
+        result = dust.detect_spots(img, max_bbox=96)
+        self.assertLess(result.mask[200:].mean(), 0.001)
+        self.assertTrue(result.mask[100, 300] and result.mask[96, 105])
+        fixed = dust.repair_image(img.copy(), result.mask)
+        np.testing.assert_array_equal(fixed[result.mask == 0], img[result.mask == 0])
+        core = fixed[91:110, 291:310]
+        self.assertLess(abs(core.mean() - 60), 3)
+        self.assertGreater(core.std(), 4)
+
     def test_bright_dark_and_color_spots_are_detected(self):
         img = _gradient()
         _plant(img, 100, 100, 3, (255, 255, 255))   # bright

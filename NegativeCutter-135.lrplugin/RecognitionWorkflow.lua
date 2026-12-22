@@ -29,11 +29,11 @@ local PREVIEW_MODES = {
   { value = "none", display = "不预览" },
 }
 
-local function optionIndex(options, value)
+local function optionIndex(options, value, fallback)
   for index, option in ipairs(options) do
     if option.value == value then return index end
   end
-  return 1
+  return fallback or 1
 end
 
 local function menuItems(options)
@@ -61,19 +61,20 @@ function RecognitionWorkflow.new(dependencies)
     return LrFunctionContext.callWithContext(config.contextName or "NegativeCutter.chooseSettings", function(context)
       local f, bind = LrView.osFactory(), LrView.bind
       local filmTypes = CropCleaner.availableTypes()
-      local initialFormatIndex = 1
-      local initialFormatHint = ""
-      local initialExpectedFrames = ProcessAgent.defaultExpectedFrames("")
+      local initialFormatIndex = optionIndex(FORMAT_OPTIONS, prefs.formatHint)
+      local initialFilmIndex = optionIndex(filmTypes, prefs.filmType or "negative")
+      local initialPreviewIndex = optionIndex(PREVIEW_MODES, prefs[config.previewPreferenceKey],
+        optionIndex(PREVIEW_MODES, config.defaultPreviewMode))
       local dialogData = LrBinding.makePropertyTable(context)
-      dialogData.expectedFrames = initialExpectedFrames
+      dialogData.expectedFrames = ProcessAgent.defaultExpectedFrames(selectedFormatHint(initialFormatIndex))
       dialogData.formatIndex = initialFormatIndex
-      dialogData.filmTypeIndex = optionIndex(filmTypes, prefs.filmType or "negative")
-      dialogData.previewModeIndex = optionIndex(
-        PREVIEW_MODES,
-        prefs[config.previewPreferenceKey] or config.defaultPreviewMode
-      )
+      dialogData.filmTypeIndex = initialFilmIndex
+      dialogData.previewModeIndex = initialPreviewIndex
+      local function currentFormat()
+        return (FORMAT_OPTIONS[dialogData.formatIndex] or FORMAT_OPTIONS[initialFormatIndex]).value
+      end
       dialogData:addObserver("formatIndex", function()
-        dialogData.expectedFrames = ProcessAgent.defaultExpectedFrames(selectedFormatHint(dialogData.formatIndex))
+        dialogData.expectedFrames = ProcessAgent.defaultExpectedFrames(currentFormat())
       end)
 
       local result = LrDialogs.presentModalDialog {
@@ -106,11 +107,12 @@ function RecognitionWorkflow.new(dependencies)
 
       local settings = {
         expectedFrames = tonumber(dialogData.expectedFrames)
-          or ProcessAgent.defaultExpectedFrames(selectedFormatHint(dialogData.formatIndex)),
-        formatHint = selectedFormatHint(dialogData.formatIndex),
-        filmType = filmTypes[dialogData.filmTypeIndex].value,
-        previewMode = PREVIEW_MODES[dialogData.previewModeIndex].value,
+          or ProcessAgent.defaultExpectedFrames(currentFormat()),
+        formatHint = currentFormat(),
+        filmType = (filmTypes[dialogData.filmTypeIndex] or filmTypes[initialFilmIndex]).value,
+        previewMode = (PREVIEW_MODES[dialogData.previewModeIndex] or PREVIEW_MODES[initialPreviewIndex]).value,
       }
+      prefs.formatHint = settings.formatHint
       if settings.formatHint == "" then settings.formatHint = nil end
       prefs.filmType = settings.filmType
       prefs[config.previewPreferenceKey] = settings.previewMode

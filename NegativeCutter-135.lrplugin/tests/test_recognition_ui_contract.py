@@ -29,21 +29,20 @@ class RecognitionUIContractTests(unittest.TestCase):
             self.assertIn('["%s"] = %d' % (format_hint, expected), self.process)
         self.assertIn("DEFAULT_EXPECTED_FRAMES[formatHint or \"\"]", self.process)
 
-    def test_recognition_dialogs_start_auto_and_do_not_persist_format_state(self):
-        self.assertIn('local initialFormatIndex = 1', self.workflow)
-        self.assertIn('local initialFormatHint = ""', self.workflow)
-        self.assertIn('local initialExpectedFrames = ProcessAgent.defaultExpectedFrames("")', self.workflow)
-        self.assertNotIn('local savedFormatHint = prefs.filmFormat', self.workflow)
+    def test_recognition_dialogs_seed_from_prefs_and_persist_on_confirm(self):
+        self.assertIn('local initialFormatIndex = optionIndex(FORMAT_OPTIONS, prefs.formatHint)', self.workflow)
+        self.assertIn('local initialFilmIndex = optionIndex(filmTypes, prefs.filmType or "negative")', self.workflow)
+        self.assertIn('prefs.formatHint = settings.formatHint', self.workflow)
+        self.assertIn('prefs.filmType = settings.filmType', self.workflow)
         self.assertNotIn('prefs.expectedFramesFormat', self.workflow)
         self.assertNotIn('prefs.expectedFrames then', self.workflow)
-        self.assertNotIn('prefs.filmFormat,', self.workflow)
         self.assertNotIn('prefs.expectedFrames,', self.workflow)
         self.assertIn('previewPreferenceKey = "previewModeDetect"', self.detect)
         self.assertIn('previewPreferenceKey = "previewModeBatch"', self.batch)
 
-    def test_format_observer_keeps_auto_and_4x5_fallback_defaults(self):
-        self.assertIn('selectedFormatHint(dialogData.formatIndex)', self.workflow)
-        self.assertIn('ProcessAgent.defaultExpectedFrames(selectedFormatHint(dialogData.formatIndex))', self.workflow)
+    def test_format_observer_uses_current_format_and_keeps_auto_and_4x5_defaults(self):
+        self.assertIn('FORMAT_OPTIONS[dialogData.formatIndex] or FORMAT_OPTIONS[initialFormatIndex]', self.workflow)
+        self.assertIn('ProcessAgent.defaultExpectedFrames(currentFormat())', self.workflow)
         self.assertIn('{ value = "", display = "自动检测" }', self.workflow)
         self.assertIn('{ value = "4x5", display = "大画幅 4×5" }', self.workflow)
 

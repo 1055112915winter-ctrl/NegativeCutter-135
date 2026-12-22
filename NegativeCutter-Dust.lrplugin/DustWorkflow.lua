@@ -8,6 +8,7 @@ local LrBinding = import 'LrBinding'
 local LrDialogs = import 'LrDialogs'
 local LrFunctionContext = import 'LrFunctionContext'
 local LrPathUtils = import 'LrPathUtils'
+local LrPrefs = import 'LrPrefs'
 local LrProgressScope = import 'LrProgressScope'
 local LrTasks = import 'LrTasks'
 local LrView = import 'LrView'
@@ -20,16 +21,21 @@ local SENSITIVITY = {
   { title = "高", value = 45 },
 }
 
+local function validSensitivity(value)
+  for _, option in ipairs(SENSITIVITY) do
+    if option.value == value then return value end
+  end
+end
+
 local function chooseOptions(photoCount)
   return LrFunctionContext.callWithContext("NegativeCutterDust.chooseOptions", function(context)
     local f, bind = LrView.osFactory(), LrView.bind
     local props = LrBinding.makePropertyTable(context)
     props.removeDust = true
     props.removeStripes = false
-    props.sensitivityIndex = 2
-
-    local items = {}
-    for _, entry in ipairs(SENSITIVITY) do items[#items + 1] = entry.title end
+    local prefs = LrPrefs.prefsForPlugin()
+    local initialSensitivity = validSensitivity(prefs.sensitivity) or SENSITIVITY[2].value
+    props.sensitivity = initialSensitivity
 
     local result = LrDialogs.presentModalDialog {
       title = "NegativeCutter - 除尘与竖条纹修复",
@@ -45,7 +51,7 @@ local function chooseOptions(photoCount)
         },
         f:row {
           f:static_text { title = "灵敏度", width = 70 },
-          f:popup_menu { value = bind "sensitivityIndex", items = items, width_in_chars = 12 },
+          f:popup_menu { value = bind "sensitivity", items = SENSITIVITY, width_in_chars = 12 },
         },
         f:static_text {
           title = string.format("已选 %d 张 · 在原图旁生成 _NC除尘.tif 副本，同名自动编号", photoCount),
@@ -58,10 +64,12 @@ local function chooseOptions(photoCount)
       LrDialogs.message("NegativeCutter", "请至少选择一项修复。", "info")
       return nil
     end
+    local sensitivity = validSensitivity(props.sensitivity) or initialSensitivity
+    prefs.sensitivity = sensitivity
     return {
       removeDust = props.removeDust == true,
       removeStripes = props.removeStripes == true,
-      sensitivity = SENSITIVITY[props.sensitivityIndex].value,
+      sensitivity = sensitivity,
     }
   end)
 end
@@ -70,6 +78,7 @@ local function runRepair(catalog, photos, options)
   local progress = LrProgressScope { title = "NegativeCutter - 除尘修复", caption = "准备处理" }
   progress:setCancelable(true)
 
+  local copies, warnings = {}, {}
   local stats = { total = #photos, repaired = 0, spotCount = 0, stripeBands = 0, errors = {}, canceled = false }
   for index, photo in ipairs(photos) do
     if progress:isCanceled() then stats.canceled = true; break end
@@ -85,6 +94,8 @@ local function runRepair(catalog, photos, options)
       if not imported then
         stats.errors[#stats.errors + 1] = name .. ": " .. tostring(importError)
       else
+        copies[#copies + 1] = imported
+        if repair.dateWarning then warnings[#warnings + 1] = name .. ": " .. repair.dateWarning end
         stats.repaired = stats.repaired + 1
         stats.spotCount = stats.spotCount + repair.spotCount
         stats.stripeBands = stats.stripeBands + repair.stripeBands
@@ -93,12 +104,22 @@ local function runRepair(catalog, photos, options)
     progress:setPortionComplete(index, #photos)
   end
   progress:done()
+  if #copies > 0 then
+    local ok, selected = LrTasks.pcall(function()
+      catalog:setSelectedPhotos(copies[1], copies)
+      LrTasks.yield()
+      return catalog:getTargetPhoto() == copies[1]
+    end)
+    if not ok or not selected then warnings[#warnings + 1] = "未能选中副本，请展开原图堆叠查看。" end
+  end
+  stats.warnings = warnings
   return stats
 end
 
 local function present(stats)
   local body = string.format("已导入 %d 个修复 TIFF：检出尘点 %d 处，竖条纹 %d 条",
     stats.repaired, stats.spotCount, stats.stripeBands)
+  if #stats.warnings > 0 then body = body .. "\n" .. table.concat(stats.warnings, "\n") end
   if stats.canceled then
     body = body .. "\n已取消后续处理，已生成的副本会保留。"
   end

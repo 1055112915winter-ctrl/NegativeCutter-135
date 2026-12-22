@@ -1,11 +1,11 @@
 --[[
   DustAgent: generate a repaired TIFF beside the source photo.
 
-  The packaged engine exposes the shared `--dust-remove` pipeline; this agent
-  only allocates the output name and validates the engine's JSON reply. The
-  source file is never overwritten.
+  Render the selected Lightroom edit before running the repair engine.
 ]]
 
+local LrExportSession = import 'LrExportSession'
+local LrDate = import 'LrDate'
 local LrFileUtils = import 'LrFileUtils'
 local LrPathUtils = import 'LrPathUtils'
 local LrTasks = import 'LrTasks'
@@ -14,7 +14,7 @@ local json = dofile(LrPathUtils.child(_PLUGIN.path, "json.lua"))
 local DustAgent = {}
 
 local function shellEscape(value)
-  return '"' .. tostring(value):gsub('"', '\\"') .. '"'
+  return "'" .. tostring(value):gsub("'", "'\\''") .. "'"
 end
 
 local function fileExists(path)
@@ -56,6 +56,34 @@ local function allocateOutput(sourcePath)
   return output
 end
 
+-- Let Lightroom handle crop, orientation, virtual copies and negative inversion.
+-- The engine drops ICC metadata, so render in sRGB rather than a wide gamut.
+local function renderFrame(photo)
+  local session = LrExportSession {
+    photosToExport = { photo },
+    exportSettings = {
+      LR_export_destinationType = "specificFolder",
+      LR_export_destinationPathPrefix = workDir(),
+      LR_export_useSubfolder = false,
+      LR_collisionHandling = "rename",
+      LR_format = "TIFF",
+      LR_tiff_bitDepth = 16,
+      LR_tiff_compressionMethod = "compressionMethod_None",
+      LR_export_colorSpace = "sRGB",
+      LR_size_doConstrain = false,
+      LR_outputSharpeningOn = false,
+      LR_useWatermark = false,
+      LR_reimportExportedPhoto = false,
+    },
+  }
+  for _, rendition in session:renditions() do
+    local success, path = rendition:waitForRender()
+    if not success then return nil, tostring(path) end
+    if fileExists(path) and LrPathUtils.parent(path) == workDir() then return path end
+  end
+  return nil, "Lightroom 未生成当前画面的临时 TIFF"
+end
+
 function DustAgent.repairPhoto(photo, options)
   options = options or {}
   if not options.removeDust and not options.removeStripes then
@@ -76,13 +104,19 @@ function DustAgent.repairPhoto(photo, options)
   local resultPath = LrPathUtils.child(workDir(),
     "repair_" .. tostring(math.random(100000, 999999)) .. ".json")
   local sensitivity = math.max(1, math.floor(finiteNumber(options.sensitivity, 30)))
+  local ok, rendered, reason = LrTasks.pcall(function() return renderFrame(photo) end)
+  if not ok or not rendered then
+    return nil, "导出当前画面失败：" .. tostring(reason or rendered)
+  end
   local command = string.format('%s --dust-remove --input %s --output %s --sensitivity %d',
-    shellEscape(executable), shellEscape(sourcePath), shellEscape(outputPath), sensitivity)
+    shellEscape(executable), shellEscape(rendered), shellEscape(outputPath), sensitivity)
   if options.removeStripes then command = command .. ' --stripes' end
   if not options.removeDust then command = command .. ' --no-dust' end
   command = command .. ' > ' .. shellEscape(resultPath) .. ' 2>&1'
 
-  local exitCode = LrTasks.execute(command)
+  local ran, exitCode = LrTasks.pcall(function() return LrTasks.execute(command) end)
+  LrFileUtils.delete(rendered)
+  if not ran then return nil, tostring(exitCode) end
   local handle = io.open(resultPath, "r")
   local output = handle and (handle:read("*a") or "") or ""
   if handle then handle:close() end
@@ -107,7 +141,18 @@ function DustAgent.repairPhoto(photo, options)
     or payload.outputPath ~= outputPath or not fileExists(outputPath) then
     return nil, "修复引擎返回了无效结果"
   end
+  -- Untagged engine TIFFs are dated by file modification time on import.
+  local captured = photo:getRawMetadata("dateTimeOriginal") or photo:getRawMetadata("dateTime")
+  local dateWarning
+  if captured then
+    local stamp = LrDate.timeToUserFormat(captured, "%Y%m%d%H%M.%S")
+    if LrTasks.execute("/usr/bin/touch -mt " .. shellEscape(stamp) .. " " .. shellEscape(outputPath)) ~= 0 then
+      dateWarning = "无法同步拍摄时间"
+    end
+  end
   return {
+    sourcePhoto = photo,
+    dateWarning = dateWarning,
     outputPath = outputPath,
     spotCount = math.max(0, math.floor(finiteNumber(payload.spotCount, 0))),
     stripeBands = math.max(0, math.floor(finiteNumber(payload.stripeBands, 0))),
@@ -125,7 +170,7 @@ function DustAgent.importRepaired(catalog, repair)
   local imported, importError
   local ok, unexpected = LrTasks.pcall(function()
     catalog:withWriteAccessDo("导入修复 TIFF", function()
-      imported = catalog:addPhoto(repair.outputPath)
+      imported = catalog:addPhoto(repair.outputPath, repair.sourcePhoto, "below")
     end)
   end)
   if not ok then importError = tostring(unexpected) end
