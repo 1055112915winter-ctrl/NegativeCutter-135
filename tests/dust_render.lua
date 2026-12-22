@@ -5,7 +5,6 @@ local rendered = "/tmp/NegativeCutterDust/当前帧.tif"
 local output = "/照片/未标题(1)_NC除尘.tif"
 local photo = {getRawMetadata=function(_,key)
   if key=="path" then return source end
-  if key=="dateTimeOriginal" then return 123 end
 end}
 local files = {[source]=true,["./NegativeCutter/NegativeCutter"]=true}
 local commands, fail = {}, false
@@ -16,7 +15,6 @@ local sdk={
   getStandardFilePath=function() return "/tmp" end,
   createAllDirectories=function() end, exists=function(p) if files[p] then return "file" end end,
   delete=function(p) files[p]=nil end, pcall=pcall,
-  timeToUserFormat=function(t) assert(t==123) return "202604301826.14" end,
   execute=function(cmd)
     commands[#commands+1]=cmd
     files[output]=true
@@ -42,7 +40,7 @@ local agent=assert(loadfile(root.."DustAgent.lua"))()
 local result=assert(agent.repairPhoto(photo,{removeDust=true}))
 assert(commands[1]:find(rendered,1,true),"engine did not receive Lightroom rendering")
 assert(not files[rendered] and files[source])
-assert(commands[2]:find("202604301826.14",1,true))
+assert(commands[2]:find("-r",1,true) and commands[2]:find(source,1,true), commands[2])
 local catalog={
   withWriteAccessDo=function(_,_,fn) fn() end,
   addPhoto=function(_,path,original,position)
@@ -55,4 +53,14 @@ files[output]=nil
 fail=true
 assert(not agent.repairPhoto(photo,{removeDust=true}))
 assert(#commands==2)
+local origExecute = sdk.execute
+sdk.execute = function(cmd)
+  if cmd:find("/usr/bin/touch",1,true) then return 1 end
+  return origExecute(cmd)
+end
+files[output]=nil
+fail=false
+local badTouch = assert(agent.repairPhoto(photo,{removeDust=true}))
+assert(badTouch.dateWarning=="无法同步拍摄时间")
+sdk.execute = origExecute
 print("Dust render checks passed",root)

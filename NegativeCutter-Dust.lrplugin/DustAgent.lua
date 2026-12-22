@@ -5,7 +5,6 @@
 ]]
 
 local LrExportSession = import 'LrExportSession'
-local LrDate = import 'LrDate'
 local LrFileUtils = import 'LrFileUtils'
 local LrPathUtils = import 'LrPathUtils'
 local LrTasks = import 'LrTasks'
@@ -142,13 +141,9 @@ function DustAgent.repairPhoto(photo, options)
     return nil, "修复引擎返回了无效结果"
   end
   -- Untagged engine TIFFs are dated by file modification time on import.
-  local captured = photo:getRawMetadata("dateTimeOriginal") or photo:getRawMetadata("dateTime")
   local dateWarning
-  if captured then
-    local stamp = LrDate.timeToUserFormat(captured, "%Y%m%d%H%M.%S")
-    if LrTasks.execute("/usr/bin/touch -mt " .. shellEscape(stamp) .. " " .. shellEscape(outputPath)) ~= 0 then
-      dateWarning = "无法同步拍摄时间"
-    end
+  if LrTasks.execute("/usr/bin/touch -m -r " .. shellEscape(sourcePath) .. " " .. shellEscape(outputPath)) ~= 0 then
+    dateWarning = "无法同步拍摄时间"
   end
   return {
     sourcePhoto = photo,
