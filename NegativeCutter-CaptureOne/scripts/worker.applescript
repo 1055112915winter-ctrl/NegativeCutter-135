@@ -58,6 +58,24 @@ end parseBridgeOutput
 on run argv
     set reviewMode to (argv contains "--review")
     set applicationSupportPath to POSIX path of (path to application support folder from user domain)
+    set lockPath to applicationSupportPath & "NegativeCutter Capture One/worker.lock"
+    try
+        do shell script "/bin/mkdir " & quoted form of lockPath
+    on error
+        display notification "已有一个 NegativeCutter 任务正在运行，请等待完成或关闭复核窗口。" with title "NegativeCutter 正在运行"
+        return
+    end try
+    try
+        runWorker(reviewMode)
+    on error errorMessage number errorNumber
+        do shell script "/bin/rmdir " & quoted form of lockPath
+        error errorMessage number errorNumber
+    end try
+    do shell script "/bin/rmdir " & quoted form of lockPath
+end run
+
+on runWorker(reviewMode)
+    set applicationSupportPath to POSIX path of (path to application support folder from user domain)
     set helperPath to applicationSupportPath & "NegativeCutter Capture One/bin/negativecutter-captureone"
     set logPath to applicationSupportPath & "NegativeCutter Capture One/last-run.log"
     do shell script "/usr/bin/printf 'START\\n' > " & quoted form of logPath
@@ -174,4 +192,4 @@ on run argv
 
     do shell script "/usr/bin/printf 'SUMMARY\\t%s\\n' " & quoted form of logSummary & " >> " & quoted form of logPath
     display notification summaryText with title "NegativeCutter"
-end run
+end runWorker

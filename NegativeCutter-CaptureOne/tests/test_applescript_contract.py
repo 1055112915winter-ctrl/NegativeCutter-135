@@ -75,3 +75,12 @@ class DragReviewAppleScriptContractTests(unittest.TestCase):
         for content in (install, preview):
             self.assertIn("NegativeCutterReview", content)
             self.assertIn("框位拖拽微调", content)
+
+
+class WorkerLockContractTests(unittest.TestCase):
+    def test_worker_uses_atomic_lock_and_releases_on_exit(self):
+        source = WORKER.read_text(encoding="utf-8")
+        self.assertIn("worker.lock", source)
+        self.assertIn('do shell script "/bin/mkdir "', source)
+        self.assertIn('do shell script "/bin/rmdir "', source)
+        self.assertIn("on runWorker(reviewMode)", source)
