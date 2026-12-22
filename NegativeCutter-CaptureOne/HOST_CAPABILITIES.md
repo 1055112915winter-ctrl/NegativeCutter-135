@@ -10,7 +10,8 @@ App 自带 `CaptureOne.sdef` 和只读解析的真实 `.coplugin` bundle。
 | 135/120 检测 | 复用共享 JSON 引擎 | 已实现 |
 | 虚拟副本 | `clone variant` | 已实现 |
 | 四边裁切 | `variant.crop = {centerX, centerY, width, height}` | 已实机验收（左下原点，导出像素相关性核对） |
-| 原生框位拖拽复核 | `NegativeCutterReview`（AppKit）独立菜单入口 | 已实机验收确认与取消路径 |
+| 原生框位拖拽复核 | `NegativeCutterReview`（AppKit）独立菜单入口 | 已实机验收确认、取消、增删帧/重测与同图变体就地更新 |
+| EXIF 2–8 JPEG 方向 | APP1 EXIF 读取 + `transform_rect` | 已实机验收（导出像素与 C1 画布相关性 0.989–0.998） |
 | 小角度旋转 | `adjustments.rotation` | 已实测正数=顺时针；非零角时开启 `crop outside image` 防内缩 |
 | 批量处理 | 选中 variant 快照循环 | 已实现 |
 | 帧副本命名 | `variant.name` 在 16.1 只读 | 当前不可对等 |

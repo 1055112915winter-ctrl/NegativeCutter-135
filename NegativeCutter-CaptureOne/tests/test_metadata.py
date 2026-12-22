@@ -64,3 +64,32 @@ class MetadataTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def jpeg_with_exif(tiff_payload, with_jfif=True):
+    exif_block = b"Exif\0\0" + tiff_payload
+    app1 = b"\xff\xe1" + struct.pack(">H", len(exif_block) + 2) + exif_block
+    jfif = b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" if with_jfif else b""
+    return b"\xff\xd8" + jfif + app1 + b"\xff\xd9"
+
+
+class JpegMetadataTests(unittest.TestCase):
+    def test_reads_exif_orientation_5_to_8_both_endians(self):
+        for orientation in (2, 3, 4, 5, 6, 7, 8):
+            for endian in ("<", ">"):
+                with self.subTest(orientation=orientation, endian=endian):
+                    tmp = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
+                    try:
+                        tmp.write(jpeg_with_exif(classic_tiff(endian, orientation)))
+                    finally:
+                        tmp.close()
+                    self.addCleanup(Path(tmp.name).unlink, missing_ok=True)
+                    self.assertEqual(read_orientation(Path(tmp.name)), orientation)
+
+    def test_malformed_jpeg_fails_closed(self):
+        for payload in (b"\xff\xd8\xff\xd9", b"\xff\xd8\xff\xe1\x00\x20Exif\0\0II", b"\xff\xd8\xff\xe1\x00\x02\xff\xd9"):
+            with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+                tmp.write(payload)
+                name = tmp.name
+            self.addCleanup(Path(name).unlink, missing_ok=True)
+            self.assertIsNone(read_orientation(Path(name)))

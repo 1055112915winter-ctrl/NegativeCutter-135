@@ -19,7 +19,7 @@ Capture One 23 AppleScript
 - 菜单入口一键自动判断 35mm 与单排 120 画幅及帧数；
 - 每帧创建一个 Capture One clone variant，不改原图；
 - 写入 Capture One 像素 crop 矩形；
-- TIFF / DNG EXIF 1–8 方向换算；
+- TIFF / DNG / JPEG EXIF 1–8 方向换算（JPEG EXIF 2–8 已实机验收）；
 - 与 Lightroom 相同的旋转熔断：仅写入 `0.5° < |angle| <= 3°`；
 - 检测可疑、尺寸不一致或方向不明确时停止该图，不写危险裁切；
 - 本机 Capture One 23（16.1.0.126）Scripting Dictionary 编译契约。
@@ -29,8 +29,10 @@ Capture One 23 AppleScript
 - 已在 Capture One 23 / 16.1.0.126 临时 Session 完成菜单入口验收；
 - 支持的 DNG 样片保留原 variant，并创建 6 个带非零 crop 的克隆 variant；
 - Capture One 自身无法解码的 TIFF 样片会安全失败，不创建变体；
-- EXIF 5 / 7 TIFF 的方向换算已通过发布包 bridge 烟测，但由于宿主不支持这两张
-  测试 TIFF，未宣称完成真实 viewer 验收。
+- JPEG 的 EXIF 2–8（含 5 / 7）已在 Capture One 16.1 真实查看器完成裁切与导出像素验收
+  （导出克隆与 C1 显示画布对应区域相关性 0.989–0.998，方向与帧序一一对应）；
+- bridge 的方向读取支持 TIFF / DNG IFD 与 JPEG APP1 EXIF；原 EXIF 5 / 7 TIFF 测试夹具
+  因宿主自身不支持解码仍未做查看器验收（bridge 烟测通过）。
 
 ## 框位拖拽微调（独立菜单）
 

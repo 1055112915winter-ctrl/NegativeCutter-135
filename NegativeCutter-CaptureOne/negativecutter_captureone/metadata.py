@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import struct
 from pathlib import Path
 from typing import BinaryIO, Optional
@@ -101,32 +102,67 @@ def read_tiff_orientation(path: Path) -> Optional[int]:
 
     try:
         with Path(path).open("rb") as handle:
-            header = _read_exact(handle, 16)
-            byte_order = header[:2]
-            if byte_order == b"II":
-                endian = "<"
-            elif byte_order == b"MM":
-                endian = ">"
-            else:
-                return None
-
-            magic = struct.unpack(endian + "H", header[2:4])[0]
-            if magic == 42:
-                ifd_offset = struct.unpack(endian + "I", header[4:8])[0]
-                return _read_classic_ifd(handle, endian, ifd_offset)
-            if magic == 43:
-                offset_size, reserved = struct.unpack(endian + "HH", header[4:8])
-                if offset_size != 8 or reserved != 0:
-                    return None
-                ifd_offset = struct.unpack(endian + "Q", header[8:16])[0]
-                return _read_bigtiff_ifd(handle, endian, ifd_offset)
+            return _read_tiff_stream(handle)
     except (OSError, ValueError, struct.error):
         return None
+
+
+def _read_tiff_stream(handle: BinaryIO) -> Optional[int]:
+    header = _read_exact(handle, 16)
+    byte_order = header[:2]
+    if byte_order == b"II":
+        endian = "<"
+    elif byte_order == b"MM":
+        endian = ">"
+    else:
+        return None
+
+    magic = struct.unpack(endian + "H", header[2:4])[0]
+    if magic == 42:
+        ifd_offset = struct.unpack(endian + "I", header[4:8])[0]
+        return _read_classic_ifd(handle, endian, ifd_offset)
+    if magic == 43:
+        offset_size, reserved = struct.unpack(endian + "HH", header[4:8])
+        if offset_size != 8 or reserved != 0:
+            return None
+        ifd_offset = struct.unpack(endian + "Q", header[8:16])[0]
+        return _read_bigtiff_ifd(handle, endian, ifd_offset)
     return None
+
+
+def read_jpeg_orientation(path: Path) -> Optional[int]:
+    """Read EXIF orientation from a JPEG APP1 segment using stdlib only."""
+
+    try:
+        with Path(path).open("rb") as handle:
+            if _read_exact(handle, 2) != b"\xff\xd8":
+                return None
+            while True:
+                marker_prefix = _read_exact(handle, 1)
+                if marker_prefix != b"\xff":
+                    continue
+                marker_raw = _read_exact(handle, 1)
+                while marker_raw == b"\xff":
+                    marker_raw = _read_exact(handle, 1)
+                marker = marker_raw[0]
+                if marker == 0xD9:
+                    return None
+                if marker == 0x00 or marker == 0x01 or 0xD0 <= marker <= 0xD8:
+                    continue
+                seg_len = struct.unpack(">H", _read_exact(handle, 2))[0]
+                if seg_len < 2:
+                    return None
+                payload = _read_exact(handle, seg_len - 2)
+                if marker == 0xE1 and payload.startswith(b"Exif\0\0"):
+                    return _read_tiff_stream(io.BytesIO(payload[6:]))
+    except (OSError, ValueError, struct.error):
+        return None
 
 
 def read_orientation(path: Path) -> Optional[int]:
     suffix = Path(path).suffix.lower()
     if suffix in {".tif", ".tiff", ".dng"}:
         return read_tiff_orientation(Path(path))
+    if suffix in {".jpg", ".jpeg"}:
+        return read_jpeg_orientation(Path(path))
     return None
