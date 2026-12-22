@@ -32,9 +32,17 @@ Capture One 23 AppleScript
 - EXIF 5 / 7 TIFF 的方向换算已通过发布包 bridge 烟测，但由于宿主不支持这两张
   测试 TIFF，未宣称完成真实 viewer 验收。
 
+## 框位拖拽微调（独立菜单）
+
+安装后 `Scripts` 菜单会多出一个独立入口 `NegativeCutter - 框位拖拽微调`（不影响原一键自动批量入口）：
+
+- 点击后先跑检测，再弹出与 Lightroom 版共用的原生 AppKit 小窗 `NegativeCutterReview`；
+- 可逐帧拖动位置、拖动边角调整大小或修改右侧边界像素值；预览图由检测引擎导出（DNG 走 rawpy，避免 RAW 直抽全黑）；
+- `取消` / `Esc` 不创建任何变体；`确认框位` 按调整后的相对框位换算 C1 crop 并为每帧创建克隆变体。
+
 ## 仍未宣称完成
 
-- 尚未提供 Lightroom 式实时裁切预览和四边拖动 UI；
+- C1 查看器内没有 Lightroom 式实时框线 overlay（复核在独立原生小窗中完成）；
 - Capture One 16.1 的 variant `name` 是只读，当前不自动命名帧 variant；
 - 当前是官方 Scripts 菜单集成，不是需要 Capture One 原生 SDK 的 `.coplugin`；
 - 当前安装器是开发预览；bridge 已打包为独立可执行文件，不再依赖本机

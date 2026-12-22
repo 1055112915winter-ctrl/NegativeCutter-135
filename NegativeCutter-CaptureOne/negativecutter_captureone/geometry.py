@@ -190,10 +190,11 @@ def build_plan(
     capture_one_width: int,
     capture_one_height: int,
     metadata_orientation: Optional[int],
+    allow_review: bool = False,
 ) -> CaptureOnePlan:
     if detection.get("error"):
         raise GeometryError(str(detection["error"]))
-    if detection.get("needsReview"):
+    if detection.get("needsReview") and not allow_review:
         raise GeometryError("detector marked the result for manual review")
     detector_width = int(detection.get("sourceWidth") or 0)
     detector_height = int(detection.get("sourceHeight") or 0)

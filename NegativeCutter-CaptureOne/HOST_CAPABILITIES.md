@@ -9,7 +9,8 @@ App 自带 `CaptureOne.sdef` 和只读解析的真实 `.coplugin` bundle。
 | 获取宿主尺寸 | `parent image.dimensions` | 已实现 |
 | 135/120 检测 | 复用共享 JSON 引擎 | 已实现 |
 | 虚拟副本 | `clone variant` | 已实现 |
-| 四边裁切 | `variant.crop = {centerX, centerY, width, height}` | 已实现，待实机验收 |
+| 四边裁切 | `variant.crop = {centerX, centerY, width, height}` | 已实机验收（左下原点，导出像素相关性核对） |
+| 原生框位拖拽复核 | `NegativeCutterReview`（AppKit）独立菜单入口 | 已实机验收确认与取消路径 |
 | 小角度旋转 | `adjustments.rotation` | 已实现安全门，待正负号实机验收 |
 | 批量处理 | 选中 variant 快照循环 | 已实现 |
 | 帧副本命名 | `variant.name` 在 16.1 只读 | 当前不可对等 |

@@ -53,3 +53,25 @@ class AppleScriptContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DragReviewAppleScriptContractTests(unittest.TestCase):
+    def test_review_launcher_passes_review_flag_async(self):
+        launcher = (ROOT / "scripts" / "NegativeCutter - 框位拖拽微调.applescript").read_text(encoding="utf-8")
+        self.assertIn("worker.scpt", launcher)
+        self.assertIn('" --review"', launcher)
+        self.assertIn("/usr/bin/nohup", launcher)
+
+    def test_worker_supports_review_flag_and_canceled_record(self):
+        source = WORKER.read_text(encoding="utf-8")
+        self.assertIn("on run argv", source)
+        self.assertIn('argv contains "--review"', source)
+        self.assertIn('" --review"', source)
+        self.assertIn('recordType is "CANCELED"', source)
+
+    def test_install_and_preview_scripts_stage_review_assets(self):
+        install = (ROOT / "install.sh").read_text(encoding="utf-8")
+        preview = (ROOT / "build_developer_preview.sh").read_text(encoding="utf-8")
+        for content in (install, preview):
+            self.assertIn("NegativeCutterReview", content)
+            self.assertIn("框位拖拽微调", content)

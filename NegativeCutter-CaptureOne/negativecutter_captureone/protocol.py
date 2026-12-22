@@ -38,5 +38,9 @@ def render_tsv(plan: CaptureOnePlan) -> str:
     return "\n".join(lines)
 
 
+def render_canceled() -> str:
+    return "CANCELED"
+
+
 def render_error(error_type: str, message: object) -> str:
     return "ERROR\t%s\t%s" % (_clean(error_type), _clean(message))

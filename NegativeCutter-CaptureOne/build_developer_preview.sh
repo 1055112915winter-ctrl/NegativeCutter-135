@@ -63,6 +63,7 @@ python3 -m PyInstaller --noconfirm --clean \
   --distpath "$BRIDGE_ROOT/dist" --workpath "$BRIDGE_ROOT/work" \
   "$SCRIPT_DIR/negativecutter-captureone.spec"
 cp "$BRIDGE_ROOT/dist/negativecutter-captureone" "$STAGE/bin/negativecutter-captureone"
+"$REPOSITORY_ROOT/scripts/build_review_helper.sh" "$STAGE/bin/NegativeCutterReview"
 cp "$SCRIPT_DIR/negativecutter_captureone/"*.py "$STAGE/negativecutter_captureone/"
 cp "$SCRIPT_DIR/scripts/"*.applescript "$STAGE/scripts/"
 /usr/bin/ditto "$ENGINE_SOURCE" "$STAGE/engine"
@@ -83,6 +84,9 @@ grep -q '^Signature=adhoc$' <<<"$codesign_details" || {
 /usr/bin/osacompile -o "$TEMP_ROOT/NegativeCutter - 检测与批量处理.scpt" \
   "$STAGE/scripts/NegativeCutter - 检测与批量处理.applescript"
 /usr/bin/osacompile -o "$TEMP_ROOT/worker.scpt" "$STAGE/scripts/worker.applescript"
+/usr/bin/osacompile -o "$TEMP_ROOT/NegativeCutter - 框位拖拽微调.scpt" \
+  "$STAGE/scripts/NegativeCutter - 框位拖拽微调.applescript"
+"$STAGE/bin/NegativeCutterReview" --self-test >/dev/null
 
 smoke_bridge() {
   local root="$1" image="$2" width="$3" height="$4" frames="$5" format="$6" output

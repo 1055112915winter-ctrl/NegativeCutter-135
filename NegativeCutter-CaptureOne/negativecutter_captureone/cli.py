@@ -12,7 +12,8 @@ from . import __version__, diagnostics
 from .engine import EngineError, detect, self_test
 from .geometry import GeometryError, build_plan
 from .metadata import read_orientation
-from .protocol import render_error, render_tsv
+from .protocol import render_canceled, render_error, render_tsv
+from .review import run_drag_review
 
 
 FILM_FORMATS = ("auto", "35mm", "645", "6x6", "6x7", "6x8", "6x9")
@@ -40,6 +41,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--format", choices=FILM_FORMATS, default="auto")
     run.add_argument("--engine", type=Path)
     run.add_argument("--protocol", choices=("tsv", "json"), default="tsv")
+    run.add_argument("--review", action="store_true")
+    run.add_argument("--review-helper", type=Path)
     return parser
 
 
@@ -70,11 +73,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             film_format=args.format,
             explicit_engine=args.engine,
         )
+        allow_review = False
+        if args.review:
+            review_result = run_drag_review(
+                args.image,
+                int(detection.get("sourceWidth") or 0),
+                int(detection.get("sourceHeight") or 0),
+                detection.get("frames") or [],
+                title="框位拖拽复核 · %s" % args.image.name,
+                explicit_helper=args.review_helper,
+                explicit_engine=args.engine,
+            )
+            if review_result["status"] == "canceled":
+                if args.protocol == "json":
+                    print(_json_dump({"ok": True, "status": "canceled"}))
+                else:
+                    print(render_canceled())
+                return 0
+            detection = dict(detection, frames=review_result["frames"])
+            allow_review = True
         plan = build_plan(
             detection,
             args.c1_width,
             args.c1_height,
             read_orientation(args.image),
+            allow_review=allow_review,
         )
         if args.protocol == "json":
             print(_json_dump({"ok": True, **plan.as_dict()}))

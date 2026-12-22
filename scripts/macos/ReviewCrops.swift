@@ -109,6 +109,7 @@ final class CropCanvasView: NSView {
         NSColor(calibratedWhite: 0.11, alpha: 1).setFill()
         bounds.fill()
         let ir = imageRect()
+        NSGraphicsContext.current?.imageInterpolation = .high
         image.draw(in: ir, from: NSRect.zero, operation: .sourceOver, fraction: 1.0)
         let font = NSFont.boldSystemFont(ofSize: 12)
         for (i, box) in boxes.enumerated() {
@@ -237,13 +238,15 @@ final class ReviewController: NSObject, NSWindowDelegate {
         super.init()
 
         let aspect = img.size.height / max(1, img.size.width)
-        let canvasW: CGFloat = 760
-        let canvasH = min(760, max(320, canvasW * aspect))
-        let contentH = canvasH + 36
-        let sidebarW: CGFloat = 206
-        let content = FlippedView(frame: NSRect(x: 0, y: 0, width: canvasW + sidebarW + 44, height: contentH))
+        let screenW = NSScreen.main?.visibleFrame.width ?? 1512
+        let canvasW = min(1200, max(760, floor(screenW * 0.70) - 260))
+        let canvasH = min(820, max(220, ceil(canvasW * aspect)))
+        let sidebarW: CGFloat = 224
+        let sidebarBottom: CGFloat = 352
+        let contentH = max(canvasH, sidebarBottom - 16) + 32
+        let content = FlippedView(frame: NSRect(x: 0, y: 0, width: canvasW + sidebarW + 48, height: contentH))
         let win = NSWindow(contentRect: content.frame,
-                           styleMask: [.titled, .closable],
+                           styleMask: [.titled, .closable, .resizable],
                            backing: .buffered, defer: false)
         win.title = (request["title"] as? String) ?? "框位拖拽微调"
         win.contentView = content
@@ -255,29 +258,39 @@ final class ReviewController: NSObject, NSWindowDelegate {
         self.canvas = cv
 
         var y: CGFloat = 24
-        let x: CGFloat = canvasW + 34
+        let x: CGFloat = canvasW + 28
+        let innerW: CGFloat = sidebarW - 12
         let labelSel = NSTextField(labelWithString: "选中帧")
-        labelSel.frame = NSRect(x: x, y: y, width: 90, height: 22)
+        labelSel.frame = NSRect(x: x, y: y, width: innerW, height: 22)
         content.addSubview(labelSel)
         y += 28
-        let pp = NSPopUpButton(frame: NSRect(x: x, y: y, width: sidebarW - 16, height: 28), pullsDown: false)
+        let pp = NSPopUpButton(frame: NSRect(x: x, y: y, width: innerW, height: 28), pullsDown: false)
         for i in boxes.indices { pp.addItem(withTitle: "第 \(i + 1) 帧") }
         pp.target = self
         pp.action = #selector(popupChanged)
         content.addSubview(pp)
         self.popup = pp
-        y += 46
+        y += 44
 
         let edgeTitle = NSTextField(labelWithString: "边界 · px")
-        edgeTitle.frame = NSRect(x: x, y: y, width: 120, height: 22)
+        edgeTitle.frame = NSRect(x: x, y: y, width: innerW, height: 22)
         content.addSubview(edgeTitle)
         y += 28
         let names = ["上", "下", "左", "右"]
+        let pxFormatter = NumberFormatter()
+        pxFormatter.numberStyle = .decimal
+        pxFormatter.usesGroupingSeparator = false
+        pxFormatter.maximumFractionDigits = 0
         for i in 0..<4 {
             let lab = NSTextField(labelWithString: names[i])
-            lab.frame = NSRect(x: x, y: y + 3, width: 28, height: 22)
+            lab.frame = NSRect(x: x, y: y + 3, width: 24, height: 22)
             content.addSubview(lab)
-            let field = NSTextField(frame: NSRect(x: x + 34, y: y, width: 110, height: 26))
+            let field = NSTextField(frame: NSRect(x: x + 30, y: y, width: innerW - 30, height: 26))
+            field.formatter = pxFormatter
+            field.textColor = .labelColor
+            field.isEditable = true
+            field.isSelectable = true
+            field.alignment = .right
             field.target = self
             field.action = #selector(fieldEdited)
             field.tag = i
@@ -285,21 +298,23 @@ final class ReviewController: NSObject, NSWindowDelegate {
             self.fields.append(field)
             y += 34
         }
-        y += 8
+        y += 10
         let reset = NSButton(title: "重置全部", target: self, action: #selector(resetAll))
-        reset.frame = NSRect(x: x, y: y, width: 140, height: 30)
+        reset.frame = NSRect(x: x, y: y, width: innerW, height: 30)
         reset.bezelStyle = .rounded
         content.addSubview(reset)
+        y += 42
 
+        let gap: CGFloat = 10
+        let halfW = floor((innerW - gap) / 2)
         let cancel = NSButton(title: "取消", target: self, action: #selector(cancelAction))
-        cancel.frame = NSRect(x: canvasW - 186, y: contentH - 2, width: 0, height: 0)
-        content.addSubview(cancel)
-        cancel.frame = NSRect(x: x, y: contentH - 68, width: 92, height: 32)
+        cancel.frame = NSRect(x: x, y: y, width: halfW, height: 32)
         cancel.bezelStyle = .rounded
         cancel.keyEquivalent = "\u{1b}"
+        content.addSubview(cancel)
 
         let ok = NSButton(title: "确认框位", target: self, action: #selector(confirmAction))
-        ok.frame = NSRect(x: x + 98, y: contentH - 68, width: 108, height: 32)
+        ok.frame = NSRect(x: x + halfW + gap, y: y, width: innerW - halfW - gap, height: 32)
         ok.bezelStyle = .rounded
         ok.keyEquivalent = "\r"
         content.addSubview(ok)
@@ -354,10 +369,13 @@ final class ReviewController: NSObject, NSWindowDelegate {
     func refreshFields() {
         guard fields.count == 4, !canvas.boxes.isEmpty else { return }
         let b = canvas.boxes[canvas.selected]
-        fields[0].doubleValue = Double(b.t * CGFloat(sourceWidth))
-        fields[1].doubleValue = Double(b.b * CGFloat(sourceHeight))
-        fields[2].doubleValue = Double(b.l * CGFloat(sourceWidth))
-        fields[3].doubleValue = Double(b.r * CGFloat(sourceWidth))
+        let values = [
+            Double(b.t * CGFloat(sourceHeight)),
+            Double(b.b * CGFloat(sourceHeight)),
+            Double(b.l * CGFloat(sourceWidth)),
+            Double(b.r * CGFloat(sourceWidth)),
+        ]
+        for i in 0..<4 { fields[i].stringValue = String(format: "%.0f", values[i]) }
         window.title = (window.title.components(separatedBy: " · ").first ?? window.title) + " · 第 \(canvas.selected + 1)/\(canvas.boxes.count) 帧"
     }
 

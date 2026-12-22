@@ -60,6 +60,7 @@ scripts/*
 !scripts/macos/
 !scripts/macos/ReviewCrops.swift
 NegativeCutter-135.lrplugin/NegativeCutterReview
+NegativeCutter-CaptureOne/bin/NegativeCutterReview
 
 # Local one-off investigations (maintained docs/scripts are tracked)
 docs/detector-ab-comparison.md

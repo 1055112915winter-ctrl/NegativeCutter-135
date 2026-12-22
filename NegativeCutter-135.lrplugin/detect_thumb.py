@@ -332,9 +332,52 @@ def _render_preview_cli(args):
     return 0
 
 
+def _export_preview_cli(args):
+    from PIL import Image
+
+    if not args.input or not args.output:
+        return _preview_error("missing --input or --output")
+    try:
+        import numpy as np
+        from negativecutter_core.detector import load_dng_preview_array
+
+        path = Path(args.input)
+        if path.suffix.lower() == ".dng":
+            arr, _, _ = load_dng_preview_array(str(path))
+            if arr.ndim == 2:
+                img = Image.fromarray(arr.astype("uint8") if arr.max() <= 255 else (arr / 257.0).clip(0, 255).astype("uint8"), mode="L").convert("RGB")
+            else:
+                arr = arr[:, :, :3]
+                img = Image.fromarray(arr.astype("uint8") if arr.max() <= 255 else (arr / 257.0).clip(0, 255).astype("uint8"), mode="RGB")
+        else:
+            img = Image.open(path).convert("RGB")
+        max_edge = max(64, int(args.max_edge or 2400))
+        img.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+        out = Path(args.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        img.save(out, format="JPEG", quality=90)
+        print(json.dumps({"previewPath": str(out), "width": img.width, "height": img.height}, separators=(",", ":")))
+        return 0
+    except Exception as exc:
+        _log(f"export preview FAILED: {exc}\n{traceback.format_exc()}")
+        return _preview_error(exc)
+
+
 def main():
     if "--self-test" in sys.argv[1:]:
         return _self_test()
+    if "--export-preview" in sys.argv[1:]:
+        import argparse
+        parser = argparse.ArgumentParser(add_help=False)
+        parser.add_argument("--export-preview", action="store_true")
+        parser.add_argument("--input")
+        parser.add_argument("--output")
+        parser.add_argument("--max-edge", dest="max_edge", type=int, default=2400)
+        try:
+            args = parser.parse_args(sys.argv[1:])
+        except SystemExit:
+            return _preview_error("invalid export-preview arguments")
+        return _export_preview_cli(args)
     if "--dust-remove" in sys.argv[1:]:
         import argparse
         parser = argparse.ArgumentParser(add_help=False)
