@@ -26,7 +26,7 @@ function Assert-Manifest([string]$PluginRoot) {
         $expected = $Matches[1]
         $rel = $Matches[2]
         if ($rel.Contains("..")) { throw "Unsafe manifest path: $rel" }
-        $full = Join-Path $PluginRoot ($rel -replace '/', '\')
+        $full = Join-Path $PluginRoot ($rel.Replace('/', '\'))
         if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { throw "Missing payload file: $rel" }
         $actual = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($actual -ne $expected) { throw "Checksum mismatch: $rel" }
@@ -34,7 +34,7 @@ function Assert-Manifest([string]$PluginRoot) {
     }
     $actualFiles = @(Get-ChildItem -LiteralPath $PluginRoot -Recurse -File -Force |
         Where-Object { $_.FullName -ne $manifest } |
-        ForEach-Object { $_.FullName.Substring($PluginRoot.Length + 1) -replace '\', '/' })
+        ForEach-Object { $_.FullName.Substring($PluginRoot.Length + 1).Replace('\', '/') })
     if ($actualFiles.Count -ne $seen.Count) { throw "Manifest file count mismatch" }
     foreach ($f in $actualFiles) {
         if (-not $seen.ContainsKey($f)) { throw "Unlisted file in payload: $f" }
