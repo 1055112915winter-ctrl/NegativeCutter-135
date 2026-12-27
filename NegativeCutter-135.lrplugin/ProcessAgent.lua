@@ -105,17 +105,26 @@ local function axisBounds(first, last, size)
   return first, last
 end
 
+local IS_WINDOWS = package.config:sub(1, 1) == "\\"
+local ENGINE_EXE_NAME = IS_WINDOWS and "NegativeCutter.exe" or "NegativeCutter"
+
 local function shellEscape(value)
   if type(value) ~= "string" then return '""' end
+  if IS_WINDOWS then
+    local escaped = value:gsub('"', '\\"')
+    escaped = escaped:gsub('\\+$', function(slashes) return slashes .. slashes end)
+    return '"' .. escaped .. '"'
+  end
   return '"' .. value:gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('%$', '\\$')
     :gsub('`', '\\`'):gsub('\n', '\\n') .. '"'
 end
+ProcessAgent._shellEscape = shellEscape
 
 local function packagedEnginePath()
   local onedir = LrPathUtils.child(pluginPath, "NegativeCutter")
-  local executable = LrPathUtils.child(onedir, "NegativeCutter")
+  local executable = LrPathUtils.child(onedir, ENGINE_EXE_NAME)
   if fileExists(executable) then return executable end
-  executable = LrPathUtils.child(pluginPath, "NegativeCutter")
+  executable = LrPathUtils.child(pluginPath, ENGINE_EXE_NAME)
   if fileExists(executable) then return executable end
   return nil
 end
@@ -205,9 +214,9 @@ function ProcessAgent.analyzeWithPython(thumbPath, expectedFrames, originalPath,
   -- 仅使用 PyInstaller onedir 打包的 NegativeCutter 可执行文件。
   -- 如果它无法执行，直接报错，不 fallback 到 Python 脚本，避免掩盖环境问题。
   local onedirSource = LrPathUtils.child(pluginPath, "NegativeCutter")
-  local localExePath = LrPathUtils.child(onedirSource, "NegativeCutter")
+  local localExePath = LrPathUtils.child(onedirSource, ENGINE_EXE_NAME)
   if not fileExists(localExePath) then
-    localExePath = LrPathUtils.child(pluginPath, "NegativeCutter")
+    localExePath = LrPathUtils.child(pluginPath, ENGINE_EXE_NAME)
     onedirSource = nil  -- onefile 模式，无 onedir 目录可复制
   end
 
@@ -300,7 +309,7 @@ function ProcessAgent.analyzeWithPython(thumbPath, expectedFrames, originalPath,
       )
     end
 
-    if isSystemFailure and onedirSource then
+    if isSystemFailure and onedirSource and not IS_WINDOWS then
       local runtimeRoot = LrPathUtils.child(LrPathUtils.getStandardFilePath("temp"), "NegativeCutter_Runtime")
       local runtimeExeDir = LrPathUtils.child(runtimeRoot, "NegativeCutter")
       local runtimeExePath = LrPathUtils.child(runtimeExeDir, "NegativeCutter")

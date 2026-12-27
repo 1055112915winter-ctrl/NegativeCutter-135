@@ -82,3 +82,4 @@ python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_property_
 python3 scripts/run_lua_test.py tests/dust_render.lua
 python3 scripts/run_lua_test.py tests/lightroom_dropdowns.lua
 python3 scripts/run_lua_test.py tests/drag_review_workflow.lua
+python3 scripts/run_lua_test.py tests/win_adapter_contract.lua

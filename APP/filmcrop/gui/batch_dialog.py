@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
@@ -186,6 +187,13 @@ class BatchDialog(QDialog):
         self._refresh_mode()
 
     def _refresh_lama_ui(self) -> None:
+        if sys.platform != "darwin":
+            self._lines_check.setEnabled(True)
+            self._btn_lama_install.setEnabled(False)
+            self._btn_lama_install.setToolTip("LaMa 组件当前仅提供 macOS 版本")
+            self._lines_check.setToolTip("LaMa 组件当前仅提供 macOS 版本，将使用基础细线修复")
+            self._lama_hint.setText("LaMa 组件暂仅支持 macOS；当前使用基础细线修复")
+            return
         installed = lama_component.is_installed()
         self._lines_check.setEnabled(True)
         if installed:

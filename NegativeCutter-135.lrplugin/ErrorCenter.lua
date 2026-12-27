@@ -28,7 +28,7 @@ ErrorCenter.CATEGORY_LABELS = {
 -- 与 src/negativecutter_core/errors.py 的 ERROR_REGISTRY 保持一致。
 -- 每条单独成行以便契约测试按行提取。
 ErrorCenter.TAXONOMY = {
-  UNSUPPORTED_PLATFORM = { category = "system", hint = "当前仅支持 macOS，请在受支持的系统上运行。" },
+  UNSUPPORTED_PLATFORM = { category = "system", hint = "当前仅支持 macOS 与 Windows x64，请在受支持的系统上运行。" },
   UNSUPPORTED_ARCHITECTURE = { category = "system", hint = "引擎与这台 Mac 的 CPU 架构不匹配，请安装对应芯片（Intel / Apple 芯片）版本的插件。" },
   UNSUPPORTED_MACOS_VERSION = { category = "system", hint = "macOS 版本低于引擎最低要求，请升级系统。" },
   DEPENDENCY_LOAD_FAILED = { category = "software", hint = "引擎依赖库加载失败，请重新安装插件。" },
@@ -294,6 +294,10 @@ end
 
 local function shellEscape(value)
   if type(value) ~= "string" then return '""' end
+  if package.config:sub(1, 1) == "\\" then
+    local escaped = value:gsub('"', '\\"'):gsub('\\+$', function(slashes) return slashes .. slashes end)
+    return '"' .. escaped .. '"'
+  end
   return '"' .. value:gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('%$', '\\$')
     :gsub('`', '\\`'):gsub('\n', '\\n') .. '"'
 end
@@ -302,10 +306,11 @@ function ErrorCenter.enginePath()
   if not (_PLUGIN and _PLUGIN.path) then return nil end
   local ok, LrPathUtils = pcall(import, "LrPathUtils")
   if not ok or type(LrPathUtils) ~= "table" then return nil end
+  local exeName = package.config:sub(1, 1) == "\\" and "NegativeCutter.exe" or "NegativeCutter"
   local onedir = LrPathUtils.child(_PLUGIN.path, "NegativeCutter")
-  local executable = LrPathUtils.child(onedir, "NegativeCutter")
+  local executable = LrPathUtils.child(onedir, exeName)
   if fileExists(executable) then return executable end
-  executable = LrPathUtils.child(_PLUGIN.path, "NegativeCutter")
+  executable = LrPathUtils.child(_PLUGIN.path, exeName)
   if fileExists(executable) then return executable end
   return nil
 end

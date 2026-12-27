@@ -12,8 +12,15 @@ local json = dofile(LrPathUtils.child(_PLUGIN.path, "json.lua"))
 
 local DustAgent = {}
 
+local IS_WINDOWS = package.config:sub(1, 1) == "\\"
+
 local function shellEscape(value)
-  return "'" .. tostring(value):gsub("'", "'\\''") .. "'"
+  value = tostring(value)
+  if IS_WINDOWS then
+    local escaped = value:gsub('"', '\\"'):gsub('\\+$', function(slashes) return slashes .. slashes end)
+    return '"' .. escaped .. '"'
+  end
+  return "'" .. value:gsub("'", "'\\''") .. "'"
 end
 
 local function fileExists(path)
@@ -29,7 +36,11 @@ local function finiteNumber(value, fallback)
 end
 
 local function enginePath()
-  local candidate = LrPathUtils.child(_PLUGIN.path, "NegativeCutter/NegativeCutter")
+  local onedir = LrPathUtils.child(_PLUGIN.path, "NegativeCutter")
+  local exeName = IS_WINDOWS and "NegativeCutter.exe" or "NegativeCutter"
+  local candidate = LrPathUtils.child(onedir, exeName)
+  if fileExists(candidate) then return candidate end
+  candidate = LrPathUtils.child(_PLUGIN.path, exeName)
   if fileExists(candidate) then return candidate end
   return nil
 end
@@ -142,7 +153,13 @@ function DustAgent.repairPhoto(photo, options)
   end
   -- Untagged engine TIFFs are dated by file modification time on import.
   local dateWarning
-  if LrTasks.execute("/usr/bin/touch -m -r " .. shellEscape(sourcePath) .. " " .. shellEscape(outputPath)) ~= 0 then
+  if IS_WINDOWS then
+    local function psQuote(p) return "'" .. tostring(p):gsub("'", "''") .. "'" end
+    local psCmd = string.format(
+      'powershell -NoProfile -NonInteractive -Command "$t=(Get-Item -LiteralPath %s).LastWriteTime; (Get-Item -LiteralPath %s).LastWriteTime=$t"',
+      psQuote(sourcePath), psQuote(outputPath))
+    if LrTasks.execute(psCmd) ~= 0 then dateWarning = "无法同步拍摄时间" end
+  elseif LrTasks.execute("/usr/bin/touch -m -r " .. shellEscape(sourcePath) .. " " .. shellEscape(outputPath)) ~= 0 then
     dateWarning = "无法同步拍摄时间"
   end
   return {

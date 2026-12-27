@@ -1,0 +1,48 @@
+NegativeCutter v2.5.0 Windows 预览版 — 首次使用说明（请先阅读）
+==========================================================
+
+本包为 Windows 10/11 64 位（x64）开发预览版。
+没有购买代码签名证书（无 Authenticode 签名），因此 SmartScreen 或杀毒软件可能提示“未知发布者”。这是未签名预览的正常现象，不是文件损坏。请只从 NegativeCutter 官方 GitHub Releases 页面下载，并用 SHA256SUMS.txt 核对哈希。
+
+请不要为了运行本软件关闭 Windows Defender、SmartScreen 或杀毒软件。
+
+一、独立 App（NegativeCutter 裁切 / NegativeCutter Dust 除尘）
+----------------------------------------------------------
+1. 完整解压 ZIP 到本地目录（例如 D:\Apps\）。不要只把 exe 单独拷出来——它旁边的 _internal 文件夹是运行库，必须一起保留。
+2. 裁切 App：双击文件夹里的 NegativeCutter.exe。
+   除尘 App：双击文件夹里的 NegativeCutterDust.exe。
+3. 首次运行若弹出“Windows 已保护你的电脑”（SmartScreen）：
+   点「更多信息」→「仍要运行」。
+   若没有“仍要运行”按钮，可右键 exe →「属性」→ 勾选「解除锁定」（如有）→ 确定后重试。
+4. 功能范围：
+   - 裁切 App 支持 135、单排 120（645/6×6/6×7/6×8/6×9）和拍立得；拍立得仅独立 App 提供。
+   - 除尘 App 负责尘点与竖条纹修复，可排除误检尘点；可选 LaMa 细线修复组件目前只有 macOS 版，Windows 上自动使用基础细线修复。
+
+二、Lightroom Classic 插件
+------------------------
+本机未安装 Windows 版 Lightroom Classic，因此 Windows 插件包只通过了引擎实机测试、命令行参数与 Lua 契约测试以及隔离目录安装测试，未在 Windows Lightroom 界面内完成实机宿主验收。若遇到问题请反馈并附插件日志。
+
+1. 运行安装脚本（推荐）：
+   完整解压 ZIP 后，双击 install.cmd（或在终端运行）。
+   默认安装到 %APPDATA%\Adobe\Lightroom\Modules。也可以在终端指定目录：
+     set NEGATIVECUTTER_MODULES_DIR=D:\YourModules
+     install.cmd
+   然后重启 Lightroom Classic，在「编辑 → 增效工具管理器」（中文版菜单为「文件 → 增效工具管理器」）确认 NegativeCutter 已加载。
+2. 手动安装：
+   把解压目录里的 NegativeCutter-135.lrplugin（裁切）或 NegativeCutter-Dust.lrplugin（除尘）整个文件夹复制到：
+     C:\Users\<你的用户名>\AppData\Roaming\Adobe\Lightroom\Modules\
+   再重启 Lightroom。注意不要把插件再套一层同名文件夹。
+3. Windows 上的功能差异：
+   - 裁切插件的「框位拖拽微调」原生窗口依赖 macOS 组件；在 Windows 上点击该菜单会自动改用「逐张预览」复核，其它检测、预览、裁剪与导出流程不变。
+   - 若引擎 exe 被安全软件拦截，请把插件 Modules 目录下的 NegativeCutter 子目录加入 Windows 安全中心排除项（仅添加该插件目录，不要排除整个用户目录或关闭防护）。
+
+三、Capture One 与 Intel Mac
+--------------------------
+Capture One 适配依赖 macOS 的 AppleScript 自动化，本版本不提供 Windows 版。
+Windows 包均为 x64 版本，不提供 Windows ARM 原生构建（可在 Windows ARM 上通过系统自带 x64 模拟运行，但未实测）。
+
+四、哈希校验
+------------
+解压前可在 PowerShell 中核对 ZIP 的 SHA-256：
+  Get-FileHash -Algorithm SHA256 .\NegativeCutter-xxx.zip
+结果应与 Release 页面 SHA256SUMS.txt 中对应行的十六进制字符串一致（不分大小写）。

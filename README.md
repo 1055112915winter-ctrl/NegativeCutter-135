@@ -28,11 +28,12 @@
 
 ## 系统要求
 
-- macOS 14.0+；本次开发预览只提供 Apple 芯片（`arm64`）包，Intel 构建暂未提供。只有 Release 清单明确标为 `universal2` 时才可混用架构。
-- Adobe Lightroom Classic 10.0+
+- macOS 14.0+：本次开发预览提供 Apple 芯片（`arm64`）包；Intel 构建暂未提供。只有 Release 清单明确标为 `universal2` 时才可混用架构。
+- Windows 10/11 64 位（x64）：本次提供独立裁切 App、独立除尘 App 和两个 Lightroom 插件包（`windows-x64-UNSIGNED-PREVIEW`）；Capture One 适配依赖 AppleScript，仅提供 macOS 版。
+- Adobe Lightroom Classic 10.0+（Windows 插件包未在 Windows 实机 Lightroom 内验收，详见包内 `READ-ME-FIRST.txt`）
 - 135 或单排 120 胶片扫描长条图（DNG / TIFF）
 
-> **注意**：120 仅支持单排扫描；多排/网格、110 等规格尚未支持。
+> **注意**：120 仅支持单排扫描；多排/网格、110 等规格尚未支持。可选 LaMa 细线修复组件目前仅提供 macOS 版。
 
 ## 安装
 
@@ -44,6 +45,11 @@
 不承诺其他 Mac 上的安装体验。放行步骤见包内 `READ-ME-FIRST.txt`：
 独立 App 在「系统设置 → 隐私与安全性」点「仍要打开」；Lightroom 插件需对插件自己的
 `NegativeCutter` 目录定向解除隔离。不要对 `~` 或 `/` 批量执行 `xattr -dr`，也不要关闭 Gatekeeper。
+
+Windows 10/11 x64 开发预览文件名包含 `windows-x64-UNSIGNED-PREVIEW`，无 Authenticode 代码签名。
+独立 App 完整解压后运行文件夹内的 `NegativeCutter.exe`（裁切）或 `NegativeCutterDust.exe`（除尘），
+SmartScreen 提示时点「更多信息 → 仍要运行」；Lightroom 插件运行解压目录顶层的 `install.cmd`
+（默认安装到 `%APPDATA%\Adobe\Lightroom\Modules`），然后重启 Lightroom。不要关闭 Windows Defender 或 SmartScreen。
 
 ### 一键安装（仅限已公证的正式版）
 

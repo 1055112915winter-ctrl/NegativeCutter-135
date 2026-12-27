@@ -213,7 +213,8 @@ exe = EXE(
     runtime_tmpdir=None,
     console=False,
     disable_windowed_traceback=False,
-    argv_emulation=True,
+    argv_emulation=(sys.platform == 'darwin'),
+    icon=os.environ.get('NEGATIVECUTTER_ICON_ICO') or None,
     target_arch=_target_arch,
     codesign_identity=None,
     entitlements_file=None,
@@ -230,17 +231,18 @@ coll = COLLECT(
     name='NegativeCutter',
 )
 
-app = BUNDLE(
-    coll,
-    name='NegativeCutter.app',
-    icon=_icon_path,
-    bundle_identifier='io.negativecutter.app',
-    info_plist={
-        'CFBundleName': 'NegativeCutter',
-        'CFBundleDisplayName': 'NegativeCutter',
-        'CFBundleShortVersionString': '2.5.0',
-        'CFBundleVersion': '2.5.0',
-        'NSHighResolutionCapable': True,
-        'LSMinimumSystemVersion': os.environ.get('NEGATIVECUTTER_MIN_MACOS_VERSION', '14.0'),
-    },
-)
+if sys.platform == "darwin":
+    app = BUNDLE(
+        coll,
+        name='NegativeCutter.app',
+        icon=_icon_path,
+        bundle_identifier='io.negativecutter.app',
+        info_plist={
+            'CFBundleName': 'NegativeCutter',
+            'CFBundleDisplayName': 'NegativeCutter',
+            'CFBundleShortVersionString': '2.5.0',
+            'CFBundleVersion': '2.5.0',
+            'NSHighResolutionCapable': True,
+            'LSMinimumSystemVersion': os.environ.get('NEGATIVECUTTER_MIN_MACOS_VERSION', '14.0'),
+        },
+    )

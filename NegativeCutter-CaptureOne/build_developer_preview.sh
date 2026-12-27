@@ -126,7 +126,7 @@ mkdir -p "$(dirname "$OUTPUT_ZIP")"
 rm -f -- "$OUTPUT_ZIP"
 mkdir -p "$ARCHIVE_ROOT"
 /usr/bin/ditto "$STAGE" "$ARCHIVE_ROOT/NegativeCutter-CaptureOne"
-(cd "$ARCHIVE_ROOT" && /usr/bin/ditto -c -k --sequesterRsrc . "$OUTPUT_ZIP")
+(cd "$ARCHIVE_ROOT" && COPYFILE_DISABLE=1 /usr/bin/zip -y -q -r "$OUTPUT_ZIP" NegativeCutter-CaptureOne -x "*.DS_Store" "*/._*" "._*" "__MACOSX/*")
 mkdir -p "$EXTRACTED"
 /usr/bin/ditto -x -k "$OUTPUT_ZIP" "$EXTRACTED"
 

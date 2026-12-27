@@ -331,6 +331,9 @@ class DustWindow(QMainWindow):
         self._lama_check.setEnabled(installed)
         if not installed:
             self._lama_check.setChecked(False)
+        if sys.platform != "darwin":
+            self._btn_lama_install.setEnabled(False)
+            self._btn_lama_install.setToolTip("LaMa 组件当前仅提供 macOS 版本，细线使用基础修复")
         self._btn_lama_install.setText(
             "重新安装 LaMa 组件…" if installed else "安装 LaMa 组件…")
 

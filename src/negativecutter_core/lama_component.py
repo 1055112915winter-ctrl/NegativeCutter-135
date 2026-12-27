@@ -18,6 +18,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -36,12 +37,16 @@ def component_root() -> Path:
     override = os.environ.get("NEGATIVECUTTER_LAMA_DIR")
     if override:
         return Path(override).expanduser()
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+        return base / "NegativeCutter" / "LaMaComponent"
     return (Path.home() / "Library" / "Application Support"
             / "NegativeCutter" / "LaMaComponent")
 
 
 def helper_path(root: Path | None = None) -> Path:
-    return (root or component_root()) / HELPER_NAME
+    name = HELPER_NAME + (".exe" if sys.platform == "win32" else "")
+    return (root or component_root()) / name
 
 
 def model_path(root: Path | None = None) -> Path:
@@ -49,6 +54,8 @@ def model_path(root: Path | None = None) -> Path:
 
 
 def is_installed(root: Path | None = None) -> bool:
+    if sys.platform != "darwin":
+        return False
     root = Path(root) if root else component_root()
     helper, model = helper_path(root), model_path(root)
     manifest = root / "manifest.json"
@@ -71,6 +78,8 @@ def _sha256(path: Path) -> str:
 
 def install_bundle(zip_path: str | Path, root: Path | None = None) -> Path:
     """Verify and install a component ZIP; returns the install directory."""
+    if sys.platform != "darwin":
+        raise ValueError("LaMa 组件当前仅提供 macOS 版本；Windows 使用基础细线修复")
     root = Path(root) if root else component_root()
     zip_path = Path(zip_path)
     with zipfile.ZipFile(zip_path) as archive:

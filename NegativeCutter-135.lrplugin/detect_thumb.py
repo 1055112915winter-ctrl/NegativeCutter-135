@@ -153,17 +153,26 @@ def _self_test():
         "minimumMacOSVersion": MINIMUM_MACOS_VERSION,
         "quarantine": _quarantine_state(sys.executable),
         "dependencies": {},
-        "signatureCheck": "run codesign/spctl outside the engine",
+        "signatureCheck": ("run codesign/spctl outside the engine"
+                           if sys.platform == "darwin"
+                           else "unsigned preview; SmartScreen may prompt"),
     }
-    if sys.platform != "darwin":
-        result.update(ok=False, errorCode="UNSUPPORTED_PLATFORM", error="macOS is required")
-    elif architecture not in SUPPORTED_ARCHITECTURES:
+    if sys.platform not in ("darwin", "win32"):
+        result.update(ok=False, errorCode="UNSUPPORTED_PLATFORM",
+                      error=f"unsupported platform: {sys.platform}")
+    elif sys.platform == "win32" and architecture.upper() not in ("AMD64", "X86_64"):
+        result.update(
+            ok=False,
+            errorCode="UNSUPPORTED_ARCHITECTURE",
+            error=f"unsupported Windows architecture: {architecture}",
+        )
+    elif sys.platform == "darwin" and architecture not in SUPPORTED_ARCHITECTURES:
         result.update(
             ok=False,
             errorCode="UNSUPPORTED_ARCHITECTURE",
             error=f"unsupported architecture: {architecture}",
         )
-    elif macos_version and _version_tuple(macos_version) < _version_tuple(MINIMUM_MACOS_VERSION):
+    elif sys.platform == "darwin" and macos_version and _version_tuple(macos_version) < _version_tuple(MINIMUM_MACOS_VERSION):
         result.update(
             ok=False,
             errorCode="UNSUPPORTED_MACOS_VERSION",

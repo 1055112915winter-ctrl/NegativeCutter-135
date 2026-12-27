@@ -64,8 +64,12 @@ def verify_manifest(root):
 
 
 def archive(stage, output, temp):
-    # Preserve bundle symlinks and executable permissions.
-    run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", stage, output)
+    # Preserve symlinks/permissions without AppleDouble (__MACOSX / ._) noise.
+    if output.exists():
+        output.unlink()
+    run("/usr/bin/zip", "-y", "-q", "-r", str(output), stage.name,
+        "-x", "*.DS_Store", "*/._*", "._*", "__MACOSX/*",
+        cwd=stage.parent, env=dict(os.environ, COPYFILE_DISABLE="1"))
     extracted = temp / (output.stem + "-extracted")
     run("ditto", "-x", "-k", output, extracted)
     return extracted / stage.name

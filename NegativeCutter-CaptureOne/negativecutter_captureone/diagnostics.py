@@ -32,7 +32,7 @@ CATEGORY_LABELS = {
 # code -> (category, hint)，镜像 src/negativecutter_core/errors.py 的 _REGISTRY。
 TAXONOMY: Dict[str, Tuple[str, str]] = {
     "UNSUPPORTED_PLATFORM": (
-        "system", "当前仅支持 macOS，请在受支持的系统上运行。",
+        "system", "当前仅支持 macOS 与 Windows x64，请在受支持的系统上运行。",
     ),
     "UNSUPPORTED_ARCHITECTURE": (
         "system", "引擎与这台 Mac 的 CPU 架构不匹配，请安装对应芯片（Intel / Apple 芯片）版本的插件。",
