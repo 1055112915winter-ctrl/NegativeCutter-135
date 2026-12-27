@@ -75,6 +75,8 @@ class DngColorWorkflowTest(unittest.TestCase):
 
     def test_real_raw0014_preview_stays_close_to_embedded_preview_warmth(self):
         fixture = ROOT / "test_files" / "raw0014.dng"
+        if not fixture.is_file():
+            self.skipTest("raw0014.dng local fixture not present")
         if "rawpy" not in sys.modules:
             try:
                 __import__("rawpy")
