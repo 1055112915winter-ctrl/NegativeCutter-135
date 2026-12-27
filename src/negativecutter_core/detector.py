@@ -247,6 +247,18 @@ def _load_raw_dng_array(path: str, contrast_enhance: bool = True, suppress_brigh
     return _load_pillow_image_array(path, contrast_enhance, suppress_bright_bands=suppress_bright_bands), "pillow_fallback"
 
 
+def load_fff_array(path: str) -> np.ndarray:
+    from negativecutter_core.fff import load_fff_array as _load_fff
+
+    return _load_fff(path)
+
+
+def load_fff_preview_array(path: str) -> tuple[np.ndarray, str, int]:
+    from negativecutter_core.fff import load_fff_preview_array as _load_fff_preview
+
+    return _load_fff_preview(path)
+
+
 def load_dng_preview_array(path: str) -> tuple[np.ndarray, str, int]:
     """Load a DNG preview array for GUI display/export, preserving color when possible."""
     try:
@@ -366,7 +378,7 @@ def _load_image_arrays_both(
     DNG sources are single-channel, so both candidates are the same array
     (mirroring the legacy ``channel_mode`` no-op there).
     """
-    if Path(path).suffix.lower() == ".dng":
+    if Path(path).suffix.lower() in (".dng", ".fff"):
         result = _load_image_array(path, contrast_enhance, channel_mode="mean",
                                    suppress_bright_bands=suppress_bright_bands,
                                    return_loader=True)
@@ -383,10 +395,16 @@ def _load_image_array(
     channel_mode: str = "mean",
     suppress_bright_bands: bool = False,
 ):
-    if Path(path).suffix.lower() == ".dng":
+    suffix = Path(path).suffix.lower()
+    if suffix == ".dng":
         # DNG raw/SubIFD paths yield single-channel data; channel_mode is
         # meaningless there and always falls back to "mean".
         arr, loader = _load_raw_dng_array(path, contrast_enhance, suppress_bright_bands)
+    elif suffix == ".fff":
+        from negativecutter_core.fff import _load_fff_with_loader
+
+        raw, loader = _load_fff_with_loader(path)
+        arr = _stretch_uint8(raw, contrast_enhance, suppress_bright_bands=suppress_bright_bands)
     else:
         arr, loader = (
             _load_pillow_image_array(
@@ -2976,6 +2994,35 @@ def _analyze_120_array(arr, image_path, original_path, aspect_ratio_hint,
         except Exception:
             pass
 
+    from negativecutter_core.multi_strip import detect_multi_strip_120
+
+    same_orientation = (orig_w >= orig_h) == (thumb_w >= thumb_h)
+    det_arr = orig_arr if same_orientation else arr
+    multi = detect_multi_strip_120(
+        det_arr,
+        film_format=film_format,
+        aspect_ratio=aspect_ratio_hint,
+        expected_frames=expected_frames_hint,
+    )
+    if multi is not None:
+        det_h, det_w = det_arr.shape
+        sx = thumb_w / det_w
+        sy = thumb_h / det_h
+        for fr in multi["frames"]:
+            fr["left"] = max(0, min(thumb_w - 1, int(round(fr["left"] * sx))))
+            fr["right"] = max(fr["left"] + 1, min(thumb_w, int(round(fr["right"] * sx))))
+            fr["top"] = max(0, min(thumb_h - 1, int(round(fr["top"] * sy))))
+            fr["bottom"] = max(fr["top"] + 1, min(thumb_h, int(round(fr["bottom"] * sy))))
+            fr["frameWidth"] = fr["right"] - fr["left"]
+        multi["sourceWidth"] = thumb_w
+        multi["sourceHeight"] = thumb_h
+        multi["debug"]["imageWidth"] = thumb_w
+        multi["debug"]["imageHeight"] = thumb_h
+        multi["debug"]["isHorizontal"] = is_horizontal
+        multi["debug"]["routeReason"] = route_reason
+        multi["debug"]["usedOriginalForLongEdge"] = det_arr is orig_arr and original_path is not None
+        return multi
+
     scale_h = thumb_h / orig_h
     scale_w = thumb_w / orig_w
     scan_scale = scale_w if is_horizontal else scale_h
@@ -3470,7 +3517,7 @@ def analyze_image(
 
     same_source = not original_path or original_path == image_path
     orig_arr_max = None
-    if family != "instant" and Path(image_path).suffix.lower() != ".dng":
+    if family != "instant" and Path(image_path).suffix.lower() not in (".dng", ".fff"):
         input_loader = "pillow"
         arr, orig_arr_max, use_120, route_reason = _load_pillow_strip(
             image_path, same_source, expected_frames, film_format

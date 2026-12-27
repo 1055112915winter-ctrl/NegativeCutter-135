@@ -52,6 +52,8 @@ a = Analysis(
         'negativecutter_core.tilted_stripes',
         'negativecutter_core.lama_component',
         'negativecutter_core.polaroid',
+        'negativecutter_core.multi_strip',
+        'negativecutter_core.fff',
         # GUI modules
         'filmcrop.gui',
         'filmcrop.gui.main_window',

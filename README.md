@@ -3,7 +3,7 @@
 [![GitHub release (latest by date)](https://img.shields.io/github/v/release/1055112915winter-ctrl/NegativeCutter-135)](https://github.com/1055112915winter-ctrl/NegativeCutter-135/releases)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-> Lightroom Classic 插件、standalone APP 与 Capture One 开发预览，自动识别 135 和单排 120 胶片扫描中的帧边界。
+> Lightroom Classic 插件、standalone APP 与 Capture One 开发预览，自动识别 135 以及单排／多排（2–4 排）120 胶片扫描中的帧边界。
 
 ---
 
@@ -17,7 +17,8 @@
 - **开箱即用**：内置检测引擎，无需安装 Python 或 pip
 - **SubIFD DNG 解码**：直接解析 DNG RAW 像素，无需 rawpy
 - **严格 3:2 比例**：middle frames 自动锁定精确比例
-- **120 各画幅**：支持单排 645、6×6、6×7、6×8、6×9
+- **120 各画幅**：支持单排及双排／多排（2–4 排）645、6×6、6×7、6×8、6×9
+- **哈苏 3F `.fff` 输入**：独立 APP 可直接打开哈苏扫描 `.fff` 裁切并导出 16-bit TIFF，Lightroom 内遇到 `.fff` 原图时也可按全分辨率精修
 - **旋转安全**：不可信或超过 3° 的角度不会写入最终裁切
 - **单一检测核心**：APP 与 Lightroom 使用同一份算法源码
 - **除尘是独立产品**：NegativeCutter Dust 提供独立 App 与 Lightroom 插件，裁切端不再包含除尘
@@ -31,9 +32,9 @@
 - macOS 14.0+：本次开发预览提供 Apple 芯片（`arm64`）包；Intel 构建暂未提供。只有 Release 清单明确标为 `universal2` 时才可混用架构。
 - Windows 10/11 64 位（x64）：本次提供独立裁切 App、独立除尘 App 和两个 Lightroom 插件包（`windows-x64-UNSIGNED-PREVIEW`）；Capture One 适配依赖 AppleScript，仅提供 macOS 版。
 - Adobe Lightroom Classic 10.0+（Windows 插件包未在 Windows 实机 Lightroom 内验收，详见包内 `READ-ME-FIRST.txt`）
-- 135 或单排 120 胶片扫描长条图（DNG / TIFF）
+- 135 或 120（单排／多排）胶片扫描图（DNG / TIFF / 哈苏 3F `.fff` 等）
 
-> **注意**：120 仅支持单排扫描；多排/网格、110 等规格尚未支持。可选 LaMa 细线修复组件目前仅提供 macOS 版。
+> **注意**：120 支持单排与 2–4 排的多排扫描（每排至少 2 帧、倾角 3° 内）；135 多排/网格、110 等规格尚未支持。可选 LaMa 细线修复组件目前仅提供 macOS 版。
 
 ## 安装
 

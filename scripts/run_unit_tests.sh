@@ -29,6 +29,8 @@ for pattern in \
   test_error_taxonomy.py \
   test_format_api_routing.py \
   test_format_registry.py \
+  test_fff_loading.py \
+  test_multi_strip_120.py \
   test_frame_count_limits.py \
   test_gap_adaptive_threshold.py \
   'test_gui_*.py' \
@@ -73,6 +75,7 @@ python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_error_cen
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_json_unicode.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_direction_align_fourway.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_process_agent_orientation.lua
+python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_multi_strip_crop.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_preview_agent.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_preview_runtime.lua
 python3 scripts/run_lua_test.py NegativeCutter-135.lrplugin/tests/test_process_pipeline.lua

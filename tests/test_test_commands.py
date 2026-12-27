@@ -63,6 +63,8 @@ class TestCommandContractTests(unittest.TestCase):
             "test_error_taxonomy.py",
             "test_format_api_routing.py",
             "test_format_registry.py",
+            "test_fff_loading.py",
+            "test_multi_strip_120.py",
             "test_frame_count_limits.py",
             "test_gap_adaptive_threshold.py",
             "test_light_leak_mask.py",

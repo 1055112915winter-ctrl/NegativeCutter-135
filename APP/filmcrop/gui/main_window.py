@@ -439,7 +439,7 @@ class MainWindow(QMainWindow):
     def _on_open(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "打开扫描图像", "",
-            "Images (*.tif *.tiff *.jpg *.jpeg *.png *.dng);;All Files (*)",
+            "Images (*.tif *.tiff *.jpg *.jpeg *.png *.dng *.fff);;All Files (*)",
         )
         if not path:
             return
@@ -459,7 +459,7 @@ class MainWindow(QMainWindow):
         QApplication.processEvents()
 
         try:
-            if suffix == ".dng":
+            if suffix in (".dng", ".fff"):
                 source_fmt, bit_depth = self._load_dng(path, progress)
             else:
                 source_fmt, bit_depth = self._load_standard_image(path, progress)
@@ -515,13 +515,17 @@ class MainWindow(QMainWindow):
         self._update_export_buttons()
 
     def _load_dng(self, path: str, progress: QProgressDialog) -> tuple[str, int]:
-        from filmcrop.detector import load_dng_preview_array
+        from filmcrop.detector import load_dng_preview_array, load_fff_preview_array
         from filmcrop._vendor import tifffile
         from PIL import Image as PILImage
 
-        progress.setLabelText("正在解码 DNG...")
+        is_fff = Path(path).suffix.lower() == ".fff"
+        progress.setLabelText("正在解码 FFF..." if is_fff else "正在解码 DNG...")
         QApplication.processEvents()
-        arr, loader, bit_depth = load_dng_preview_array(path)
+        if is_fff:
+            arr, loader, bit_depth = load_fff_preview_array(path)
+        else:
+            arr, loader, bit_depth = load_dng_preview_array(path)
         progress.setLabelText(f"正在生成预览 ({loader})...")
         QApplication.processEvents()
 
@@ -1345,9 +1349,13 @@ class MainWindow(QMainWindow):
             QApplication.processEvents()
 
         try:
-            # For DNG we export from the decoded preview TIFF; the original DNG
-            # cannot be cropped directly by Pillow in a reliable way.
-            image_path = self._dng_tmp_path if Path(self._image_path).suffix.lower() == ".dng" else self._image_path
+            # For DNG/FFF we export from the decoded full-resolution temp TIFF;
+            # Pillow cannot reliably crop the raw container at full bit depth.
+            image_path = (
+                self._dng_tmp_path
+                if Path(self._image_path).suffix.lower() in (".dng", ".fff")
+                else self._image_path
+            )
             paths = crop_and_save(
                 image_path,
                 self._frames,

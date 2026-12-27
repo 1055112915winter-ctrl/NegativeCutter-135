@@ -192,6 +192,7 @@ function ProcessAgent.parseJSON(jsonStr)
           relativeBottom = tonumber(f.relativeBottom) or 1.0,
           relativeLeft   = tonumber(f.relativeLeft),
           relativeRight  = tonumber(f.relativeRight),
+          cropAngle      = tonumber(f.cropAngle),
         }
         if not frame.relativeLeft then
           frame.relativeLeft = (frame.left or 0) / sw
@@ -521,6 +522,10 @@ function ProcessAgent.directionAlign(result, photo)
       frame.relativeBottom = origRelRight
       frame.relativeLeft = origRelTop
       frame.relativeRight = origRelBottom
+    end
+
+    if rotationMode ~= "CD" and frame.cropAngle ~= nil then
+      frame.cropAngle = -frame.cropAngle
     end
 
     frame.top = math.floor(frame.relativeTop * lrHeight)
@@ -862,7 +867,7 @@ function ProcessAgent.createVirtualCopies(catalog, detection, options)
           top = frame.relativeTop, bottom = frame.relativeBottom,
           left = frame.relativeLeft or 0, right = frame.relativeRight or 1,
           sourceWidth = detection.sourceWidth, sourceHeight = detection.sourceHeight,
-          cropAngle = detection.cropAngle or 0,
+          cropAngle = frame.cropAngle or detection.cropAngle or 0,
         })
         if not success then applyError = err or "未知错误" end
       end)

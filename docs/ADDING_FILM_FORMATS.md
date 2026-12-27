@@ -16,15 +16,22 @@
 | Code | Family | Ratio | Scope |
 |---|---|---:|---|
 | `35mm` | 135 | 3:2 | single strip |
-| `645` | 120 | 4:3 | single strip |
-| `6x6` | 120 | 1:1 | single strip |
-| `6x7` | 120 | 7:6 | single strip |
-| `6x8` | 120 | 4:3 | single strip |
-| `6x9` | 120 | 3:2 | single strip |
+| `645` | 120 | 4:3 | single strip or 2–4 parallel strips |
+| `6x6` | 120 | 1:1 | single strip or 2–4 parallel strips |
+| `6x7` | 120 | 7:6 | single strip or 2–4 parallel strips |
+| `6x8` | 120 | 4:3 | single strip or 2–4 parallel strips |
+| `6x9` | 120 | 3:2 | single strip or 2–4 parallel strips |
 
 Equal ratios are not aliases: 35mm and 6x9 use different detector families.
-Multi-row scans and 110 film remain unsupported until real fixtures and a
-separate detection model exist.
+120 multi-row scans (e.g. 6×2 double-row scans from Hasselblad labs) are detected
+independently of the input container and fall back to the single-strip path when
+the multi-band geometry is not confirmed. Multi-row 135 scans and 110 film remain
+unsupported.
+
+Hasselblad Flextight 3F `.fff` files (extended big-endian or little-endian TIFF
+containers with 16-bit RGB pixels and multiple preview IFDs) are decoded from the
+largest image IFD via `negativecutter_core.fff`, preserving 16-bit precision for
+standalone GUI export and full-resolution refinement.
 
 ## Instant film (Instax / 拍立得)
 

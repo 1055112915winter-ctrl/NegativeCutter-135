@@ -37,6 +37,8 @@ class CoreCompatibilityTests(unittest.TestCase):
                 self.assertIn("negativecutter_core.formats", source)
                 self.assertIn("negativecutter_core.dust", source)
                 self.assertIn("negativecutter_core.polaroid", source)
+                self.assertIn("negativecutter_core.multi_strip", source)
+                self.assertIn("negativecutter_core.fff", source)
                 self.assertRegex(source, r"pathex=.*src")
                 self.assertNotRegex(source, r"['\"]calendar['\"]\s*,")
 

@@ -29,7 +29,7 @@ count, offset range, prominence, resolution, and rejection reason.
 - Explicit format family takes precedence over geometry.
 - Explicit frame count constrains the 120 gap search.
 - Auto geometry uses long-side/short-side ratio, independent of storage axis.
-- Only one strip is supported. Grid/multi-row layouts are rejected scope.
+- Single-strip and multi-row (2–4 strips, at least 2 frames per strip, skew within 3°) layouts are supported. Multi-row detection runs first inside `multi_strip` and falls back to the single-strip path whenever its band gates are not met. It applies to every decoded input format (TIFF, JPEG, PNG, DNG, `.fff`, etc.).
 - Ambiguous or low-confidence results must surface as `needsReview`.
 
 ## Orientation
