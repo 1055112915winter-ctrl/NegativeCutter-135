@@ -1,3 +1,4 @@
+import os
 import unittest
 from pathlib import Path
 
@@ -97,7 +98,8 @@ class TestCommandContractTests(unittest.TestCase):
 
     def test_non_computer_use_driver_is_the_composed_entrypoint(self):
         self.assertTrue(VERIFY_SCRIPT.is_file())
-        self.assertTrue(VERIFY_SCRIPT.stat().st_mode & 0o111)
+        if os.name == "posix":
+            self.assertTrue(VERIFY_SCRIPT.stat().st_mode & 0o111)
         source = VERIFY_SCRIPT.read_text(encoding="utf-8")
         for required in (
             "run_unit_tests.sh",

@@ -34,7 +34,7 @@ class DialogRevisionTest(unittest.TestCase):
         self.assertEqual(slider.display_value, 1)
         dialog._format_combo.setCurrentText("PNG")
         self.assertFalse(slider.isVisible())
-        self.assertEqual(dialog.options()["output_dir"], "/tmp/cropped")
+        self.assertEqual(dialog.options()["output_dir"], str(Path("/tmp") / "cropped"))
 
     def test_batch_groups_and_error(self):
         dialog = BatchDialog()

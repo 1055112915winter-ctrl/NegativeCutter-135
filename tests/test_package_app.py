@@ -1,3 +1,4 @@
+import os
 import subprocess
 import unittest
 from pathlib import Path
@@ -28,10 +29,12 @@ class PackageAppScriptTest(unittest.TestCase):
 
     def test_script_exposes_expected_cli(self):
         self.assertTrue(SCRIPT.is_file())
-        self.assertTrue(SCRIPT.stat().st_mode & 0o111)
+        if os.name == "posix":
+            self.assertTrue(SCRIPT.stat().st_mode & 0o111)
 
+        command = [str(SCRIPT)] if os.name == "posix" else ["bash", str(SCRIPT)]
         result = subprocess.run(
-            [str(SCRIPT), "--help"],
+            command + ["--help"],
             check=True,
             capture_output=True,
             text=True,
