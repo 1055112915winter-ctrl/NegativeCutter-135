@@ -200,4 +200,57 @@ do
 end
 
 package.config = originalConfig
+
+-- ------------------------------------------------------------------
+-- Real Lightroom sandbox has no global `package`; uses WIN_ENV / MAC_ENV.
+-- ------------------------------------------------------------------
+do
+  local savedPackage = _G.package
+  local savedWin, savedMac = _G.WIN_ENV, _G.MAC_ENV
+  _G.package = nil
+  _G.WIN_ENV = true
+  _G.MAC_ENV = false
+
+  local plugDir = "C:\\Plugins\\NC.lrplugin"
+  local exe = plugDir .. "\\NegativeCutter\\NegativeCutter.exe"
+  _G._PLUGIN = { path = plugDir }
+  _G.import = function(name)
+    if name == "LrLogger" then
+      return function() return { enable = function() end, trace = function() end, error = function() end } end
+    elseif name == "LrPathUtils" then
+      return { child = joinWin, getStandardFilePath = function() return "C:\\Temp" end }
+    elseif name == "LrFileUtils" then
+      return { exists = function(p) return p == exe and "file" or false end,
+        createAllDirectories = function() end, delete = function() end }
+    elseif name == "LrTasks" then
+      return { execute = function() return 0 end, pcall = pcall, sleep = function() end }
+    elseif name == "LrPrefs" then
+      return { prefsForPlugin = function() return {} end }
+    end
+    error("unexpected import: " .. tostring(name))
+  end
+  _G.dofile = function(p)
+    p = tostring(p)
+    if p:match("ErrorCenter%.lua$") then return realDofile("NegativeCutter-135.lrplugin/ErrorCenter.lua") end
+    return {}
+  end
+  _G.io_open_pkg_backup = io.open
+
+  local paOk, ProcessAgent = pcall(realDofile, "NegativeCutter-135.lrplugin/ProcessAgent.lua")
+  assertTrue(paOk, "ProcessAgent must load in LR sandbox without global package: " .. tostring(ProcessAgent))
+  assertTrue(ProcessAgent._shellEscape("C:\\a b\\x.tif") == '"C:\\a b\\x.tif"', "LR Windows shellEscape check")
+
+  local ecOk, EC = pcall(realDofile, "NegativeCutter-135.lrplugin/ErrorCenter.lua")
+  assertTrue(ecOk and EC.enginePath() == exe, "ErrorCenter in LR Windows sandbox must find exe")
+
+  _G.package = nil
+  _G.WIN_ENV = false
+  _G.MAC_ENV = true
+  local macPaOk, MacPA = pcall(realDofile, "NegativeCutter-135.lrplugin/ProcessAgent.lua")
+  assertTrue(macPaOk and MacPA._shellEscape("a$b") == '"a\\$b"', "LR Mac sandbox must use POSIX escaping")
+
+  _G.package = savedPackage
+  _G.WIN_ENV, _G.MAC_ENV = savedWin, savedMac
+end
+
 print("Windows adapter contract checks passed")

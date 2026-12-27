@@ -12,7 +12,9 @@ local json = dofile(LrPathUtils.child(_PLUGIN.path, "json.lua"))
 
 local DustAgent = {}
 
-local IS_WINDOWS = package.config:sub(1, 1) == "\\"
+local IS_WINDOWS = (WIN_ENV ~= nil or MAC_ENV ~= nil) and WIN_ENV == true
+  or ((WIN_ENV == nil and MAC_ENV == nil and type(package) == "table"
+    and type(package.config) == "string" and package.config:sub(1, 1) == "\\") and true or false)
 
 local function shellEscape(value)
   value = tostring(value)

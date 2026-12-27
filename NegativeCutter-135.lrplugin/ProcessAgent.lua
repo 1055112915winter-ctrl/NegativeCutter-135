@@ -105,7 +105,12 @@ local function axisBounds(first, last, size)
   return first, last
 end
 
-local IS_WINDOWS = package.config:sub(1, 1) == "\\"
+local function detectWindowsPlatform()
+  if WIN_ENV ~= nil or MAC_ENV ~= nil then return WIN_ENV == true end
+  return type(package) == "table" and type(package.config) == "string"
+    and package.config:sub(1, 1) == "\\"
+end
+local IS_WINDOWS = detectWindowsPlatform()
 local ENGINE_EXE_NAME = IS_WINDOWS and "NegativeCutter.exe" or "NegativeCutter"
 
 local function shellEscape(value)

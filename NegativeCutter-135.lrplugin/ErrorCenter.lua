@@ -13,6 +13,9 @@
   惰性进行并有 pcall 保护，保证 dofile 永远安全、错误监测自身绝不抛错。
 ]]--
 
+local IS_WINDOWS = (WIN_ENV ~= nil or MAC_ENV ~= nil) and WIN_ENV == true
+  or ((WIN_ENV == nil and MAC_ENV == nil and type(package) == "table"
+    and type(package.config) == "string" and package.config:sub(1, 1) == "\\") and true or false)
 local ErrorCenter = {}
 
 ErrorCenter.CATEGORY_LABELS = {
@@ -294,7 +297,7 @@ end
 
 local function shellEscape(value)
   if type(value) ~= "string" then return '""' end
-  if package.config:sub(1, 1) == "\\" then
+  if IS_WINDOWS then
     local escaped = value:gsub('"', '\\"'):gsub('\\+$', function(slashes) return slashes .. slashes end)
     return '"' .. escaped .. '"'
   end
@@ -306,7 +309,7 @@ function ErrorCenter.enginePath()
   if not (_PLUGIN and _PLUGIN.path) then return nil end
   local ok, LrPathUtils = pcall(import, "LrPathUtils")
   if not ok or type(LrPathUtils) ~= "table" then return nil end
-  local exeName = package.config:sub(1, 1) == "\\" and "NegativeCutter.exe" or "NegativeCutter"
+  local exeName = IS_WINDOWS and "NegativeCutter.exe" or "NegativeCutter"
   local onedir = LrPathUtils.child(_PLUGIN.path, "NegativeCutter")
   local executable = LrPathUtils.child(onedir, exeName)
   if fileExists(executable) then return executable end

@@ -31,7 +31,13 @@ LrTasks.startAsyncTask(function()
   local progress = LrProgressScope { title = "NegativeCutter - 框位拖拽微调", caption = "准备处理" }
   progress:setCancelable(true)
   local formatHint = (type(prefs.formatHint) == "string" and prefs.formatHint ~= "") and prefs.formatHint or nil
-  local isWindows = package.config:sub(1, 1) == "\\"
+  local isWindows
+  if WIN_ENV ~= nil or MAC_ENV ~= nil then
+    isWindows = WIN_ENV == true
+  else
+    isWindows = type(package) == "table" and type(package.config) == "string"
+      and package.config:sub(1, 1) == "\\"
+  end
   if isWindows then
     LrDialogs.message("NegativeCutter - 框位拖拽微调",
       "Windows 预览版暂不支持原生拖拽复核窗，本次已切换为逐张预览复核。", "info")
