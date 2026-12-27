@@ -196,7 +196,7 @@ def main():
             payload.mkdir(parents=True)
             copy_allowlist(plugin, LR_ALLOWLIST, payload, engine)
             verify_info_modules(payload)
-            (payload / MANIFEST).write_text(inventory(payload), encoding="utf-8")
+            (payload / MANIFEST).write_bytes(inventory(payload).encode("utf-8"))
             shutil.copy2(ROOT / "packaging/windows/install.ps1", stage / "install.ps1")
             shutil.copy2(ROOT / "packaging/windows/install.cmd", stage / "install.cmd")
             shutil.copy2(NOTICE, stage / "READ-ME-FIRST.txt")
@@ -222,7 +222,7 @@ def main():
             stage = temp / "NegativeCutter-Standalone"
             shutil.copytree(app_dir, stage)
             shutil.copy2(NOTICE, stage / "READ-ME-FIRST.txt")
-            (stage / MANIFEST).write_text(inventory(stage), encoding="utf-8")
+            (stage / MANIFEST).write_bytes(inventory(stage).encode("utf-8"))
             zip_path = output_dir / f"NegativeCutter-Standalone-v{version}-windows-x64-{CHANNEL}.zip"
             make_zip(stage, zip_path)
             extracted = temp / "extracted-standalone"
@@ -237,7 +237,7 @@ def main():
             stage = temp / "NegativeCutter-Dust"
             shutil.copytree(dust_dir, stage)
             shutil.copy2(NOTICE, stage / "READ-ME-FIRST.txt")
-            (stage / MANIFEST).write_text(inventory(stage), encoding="utf-8")
+            (stage / MANIFEST).write_bytes(inventory(stage).encode("utf-8"))
             zip_path = output_dir / f"NegativeCutter-Dust-v{version}-windows-x64-{CHANNEL}.zip"
             make_zip(stage, zip_path)
             extracted = temp / "extracted-dust"
@@ -254,7 +254,7 @@ def main():
             payload.mkdir(parents=True)
             copy_allowlist(dust_plugin, DUST_LR_ALLOWLIST, payload, engine)
             verify_info_modules(payload)
-            (payload / MANIFEST).write_text(inventory(payload), encoding="utf-8")
+            (payload / MANIFEST).write_bytes(inventory(payload).encode("utf-8"))
             shutil.copy2(ROOT / "packaging/windows/install.ps1", stage / "install.ps1")
             shutil.copy2(ROOT / "packaging/windows/install.cmd", stage / "install.cmd")
             shutil.copy2(NOTICE, stage / "READ-ME-FIRST.txt")
@@ -272,8 +272,8 @@ def main():
             verify_manifest(modules / dust_plugin.name)
             artifacts.append(zip_path)
 
-    (output_dir / "SHA256SUMS.txt").write_text(
-        "".join(f"{digest(p)}  {p.name}\n" for p in artifacts), encoding="ascii")
+    (output_dir / "SHA256SUMS.txt").write_bytes(
+        "".join(f"{digest(p)}  {p.name}\n" for p in artifacts).encode("ascii"))
     print(f"Windows previews verified: {output_dir}")
     print("Authenticode signature: NOT PRESENT (unsigned preview)")
     print("Windows Lightroom host acceptance: NOT PERFORMED (Lightroom not installed on build machine)")
