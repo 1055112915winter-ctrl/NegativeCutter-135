@@ -27,14 +27,13 @@ class PackageAppScriptTest(unittest.TestCase):
         self.assertIn("minor = 5", info)
         self.assertIn("revision = 0", info)
 
+    @unittest.skipIf(os.name != "posix", "macOS packaging shell script")
     def test_script_exposes_expected_cli(self):
         self.assertTrue(SCRIPT.is_file())
-        if os.name == "posix":
-            self.assertTrue(SCRIPT.stat().st_mode & 0o111)
+        self.assertTrue(SCRIPT.stat().st_mode & 0o111)
 
-        command = [str(SCRIPT)] if os.name == "posix" else ["bash", str(SCRIPT)]
         result = subprocess.run(
-            command + ["--help"],
+            [str(SCRIPT), "--help"],
             check=True,
             capture_output=True,
             text=True,
