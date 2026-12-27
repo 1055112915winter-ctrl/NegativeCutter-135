@@ -104,8 +104,8 @@ def make_icon(work):
 def smoke_dust_16bit(engine_exe):
     import json
 
+    import cv2
     import numpy as np
-    from PIL import Image
 
     with tempfile.TemporaryDirectory(prefix="nc-win-dust16-") as tmp:
         work = Path(tmp)
@@ -114,15 +114,15 @@ def smoke_dust_16bit(engine_exe):
         base[120:123, 120:123] = 65000
         src = work / "scan16.tif"
         dst = work / "scan16_fixed.tif"
-        Image.fromarray(base, mode="RGB").save(src)
+        if not cv2.imwrite(str(src), base[..., ::-1]):
+            raise ValueError("Failed to write 16-bit test TIFF")
         result = json.loads(run(engine_exe, "--dust-remove", "--input", src,
                                 "--output", dst, capture_output=True, text=True).stdout)
         if result.get("ok") is not True or not dst.is_file():
             raise ValueError(f"Windows 16-bit dust repair failed: {result}")
-        with Image.open(dst) as repaired:
-            arr = np.array(repaired)
-        if arr.dtype != np.uint16 or arr.shape != base.shape:
-            raise ValueError(f"Windows 16-bit dtype/size changed: {arr.dtype} {arr.shape}")
+        arr = cv2.imread(str(dst), cv2.IMREAD_UNCHANGED)
+        if arr is None or arr.dtype != np.uint16 or arr.shape != base.shape:
+            raise ValueError(f"Windows 16-bit dtype/size changed: {getattr(arr, 'dtype', None)} {getattr(arr, 'shape', None)}")
         print("Windows 16-bit dust repair smoke PASS")
 
 
